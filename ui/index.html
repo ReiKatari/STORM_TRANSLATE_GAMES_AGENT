@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>STORM TRANSLATE GAMES AGENT 2.4.0</title>
+  <title>STORM TRANSLATE GAMES AGENT 2.5.0</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=Outfit:wght@400;500;600;700;800;900&family=Montserrat:wght@400;500;600;700;800;900&family=Rubik:wght@400;500;600;700;800&family=Orbitron:wght@500;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap"/>
@@ -14,7 +14,7 @@
     <header class="titlebar" id="titlebar">
       <div class="titlebar-left" id="titlebarDragLeft">
         <img id="titleIcon" class="title-icon" src="/icon.png" alt="STORM TRANSLATE GAMES AGENT"/>
-        <span class="title-text" id="titleText">STORM TRANSLATE GAMES AGENT 2.4.0</span>
+        <span class="title-text" id="titleText">STORM TRANSLATE GAMES AGENT 2.5.0</span>
         <span class="live-pill" id="livePill">
           <span class="pulse-dot" id="syncDot"></span>
           <span id="syncText" data-i18n="status_ready">ГОТОВ</span>
@@ -364,14 +364,18 @@
             <div id="stRomInfoBanner" class="st-rom-info hidden"></div>
             <div id="stDossierCard" class="dossier-card hidden"></div>
             <div id="stBuildDiagBanner" class="build-diag-banner hidden"></div>
+            <div id="stProgressBar" class="cat-progress-bar hidden"></div>
             <div class="filter-bar">
               <div class="chip-group">
                 <input class="storm-input" id="stTextSearch" type="text" data-i18n-placeholder="search" placeholder="Поиск..."/>
+                <select class="storm-select st-file-select" id="stFileFilter" title="File filter"><option value="" data-i18n="st_file_all">Все файлы</option></select>
                 <button class="filter-chip active" data-stf="all" type="button" data-i18n="filter_all">Все</button>
                 <button class="filter-chip" data-stf="untranslated" type="button" data-i18n="st_filter_untr">Непереведенные</button>
                 <button class="filter-chip" data-stf="translated" type="button" data-i18n="st_filter_tr">Переведенные</button>
                 <button class="filter-chip" data-stf="warn" type="button" data-i18n="st_filter_warn">Ошибки / пред.</button>
                 <button class="filter-chip" data-stf="collisions" type="button" data-i18n="st_filter_collisions">Коллизии</button>
+                <button class="filter-chip" data-stf="inconsistent" type="button" data-i18n="st_filter_inc">Разнобой</button>
+                <button class="filter-chip" data-stf="review" type="button" data-i18n="st_filter_rev">На проверке</button>
                 <label class="toggle-chip"><input type="checkbox" id="chkStGroupDupes" checked/> <span data-i18n="st_group_dupes">Свернуть дубликаты</span> <span id="stDupesCountBadge" class="shot-dim"></span></label>
               </div>
               <div class="chip-group">
@@ -393,6 +397,8 @@
                   <option value="tbl">.TBL</option>
                 </select>
                 <button class="btn-3d btn-primary btn-sm" id="btnStAutoTranslate" type="button" data-i18n="st_auto_translate">Автоперевод</button>
+                <button class="btn-3d btn-cyan btn-sm" id="btnStCatHub" type="button" data-i18n="st_cat_hub">TM / Глоссарий</button>
+                <button class="btn-3d btn-ghost btn-sm" id="btnStBoxPreview" type="button" data-i18n="st_vwf_preview">VWF Превью</button>
                 <button class="btn-3d btn-ghost btn-sm" id="btnStRelSearch" type="button" data-i18n="st_rel_search">Отн. поиск</button>
                 <button class="btn-3d btn-ghost btn-sm" id="btnStFindRepl" type="button" data-i18n="st_find_replace">Замена</button>
                 <button class="btn-3d btn-ghost btn-sm" id="btnStSanitize" type="button" data-i18n="st_sanitize">Авто-типографика</button>
@@ -445,12 +451,21 @@
               <p class="page-sub" data-i18n="re_sub">Указатели, свободное место, банки памяти, архивы, HEX/дизассемблер и экспорт патчей</p>
             </div>
             <div class="toolbar-btns">
+              <button class="btn-3d btn-ghost btn-sm" id="btnReApplyPatch" type="button" data-i18n="re_apply_patch">Применить патч</button>
               <button class="btn-3d btn-ghost btn-sm" id="btnReExportIps" type="button" data-i18n="re_export_ips">Экспорт .IPS</button>
               <button class="btn-3d btn-ghost btn-sm" id="btnReExportBps" type="button" data-i18n="re_export_bps">Экспорт .BPS</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnReExportUps" type="button" data-i18n="re_export_ups">Экспорт .UPS</button>
               <button class="btn-3d btn-primary btn-sm" id="btnReExportSpec" type="button" data-i18n="re_export_spec">Паспорт G-ROMHACK</button>
             </div>
           </div>
           <div id="stReContent" class="re-wrap"><div class="empty-state" data-i18n="st_empty">Нет данных</div></div>
+          <div class="card" id="reHexDiffCard" style="margin-top:12px;">
+            <div class="card-head">
+              <h3 class="card-title" data-i18n="re_diff_title">Hex / Archive Diff</h3>
+              <button class="btn-3d btn-cyan btn-sm" id="btnReRunDiff" type="button" data-i18n="re_diff_run">Сравнить со сборкой</button>
+            </div>
+            <div id="reHexDiffBody" class="shot-dim">-</div>
+          </div>
         </section>
 
         <!-- STUDIO TAB: REGION & PROTECTION -->
@@ -561,21 +576,34 @@
         <div class="tex-ed-toolbar">
           <button class="filter-chip active" data-ttool="brush" type="button" data-i18n="tool_brush">Кисть</button>
           <button class="filter-chip" data-ttool="eraser" type="button" data-i18n="tool_eraser">Ластик</button>
+          <button class="filter-chip" data-ttool="fill" type="button" data-i18n="tool_fill">Заливка</button>
+          <button class="filter-chip" data-ttool="line" type="button" data-i18n="tool_line">Линия</button>
+          <button class="filter-chip" data-ttool="rect" type="button" data-i18n="tool_rect">Рамка</button>
           <button class="filter-chip" data-ttool="picker" type="button" data-i18n="tool_picker">Пипетка</button>
           <button class="filter-chip" data-ttool="text" type="button" data-i18n="tool_text">Текст</button>
-          <input type="color" id="texEdColor" value="#ffffff" style="width:32px;height:28px;border:none;background:transparent;cursor:pointer;"/>
-          <input type="range" id="texEdSize" min="1" max="24" value="2" style="width:76px;"/>
-          <label class="toggle-chip"><span data-i18n="tool_onion">1G</span><input type="range" id="texEdOnion" min="0" max="100" value="0" style="width:64px;"/></label>
+          <input type="color" id="texEdColor" value="#ffffff" style="width:30px;height:28px;border:none;background:transparent;cursor:pointer;"/>
+          <input type="range" id="texEdSize" min="1" max="24" value="2" style="width:66px;"/>
+          <label class="toggle-chip"><span data-i18n="tool_onion">1G</span><input type="range" id="texEdOnion" min="0" max="100" value="0" style="width:54px;"/></label>
+          <select class="storm-select" id="texEdGridSel" style="height:28px;font-size:11px;">
+            <option value="0" data-i18n="tool_grid">Сетка: Выкл</option>
+            <option value="8">8x8</option>
+            <option value="16">16x16</option>
+          </select>
+          <button class="btn-3d btn-ghost btn-sm" id="texEdFlipH" type="button" title="Flip H">H</button>
+          <button class="btn-3d btn-ghost btn-sm" id="texEdFlipV" type="button" title="Flip V">V</button>
           <button class="btn-3d btn-ghost btn-sm" id="texEdUndoBtn" type="button" data-i18n="undo_short">Назад</button>
+          <button class="btn-3d btn-ghost btn-sm" id="texEdRedoBtn" type="button" data-i18n="redo_short">Повтор</button>
           <button class="btn-3d btn-primary btn-sm" id="texEdSaveBtn" type="button" data-i18n="save">Сохранить</button>
           <button class="btn-icon-sm" data-close-modal="texEditorModal" type="button">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
       </div>
+      <div class="tex-ed-palette" id="texEdPaletteBar"></div>
       <div class="tex-ed-stage">
         <div class="tex-ed-layers">
           <canvas id="texEdCanvas"></canvas>
+          <div id="texEdGridOverlay" class="tex-ed-grid hidden"></div>
           <img id="texEdOnionImg" class="tex-ed-onion" src="" alt="" style="opacity:0;"/>
         </div>
       </div>
@@ -672,6 +700,17 @@
       </div>
       <div class="form-row"><label class="form-label" data-i18n="find_label">Найти</label><input class="storm-input" id="frFind" type="text"/></div>
       <div class="form-row"><label class="form-label" data-i18n="repl_label">Заменить на</label><input class="storm-input" id="frRepl" type="text"/></div>
+      <div class="chip-group" style="flex-wrap:wrap;gap:8px;margin-top:4px;">
+        <label class="toggle-chip"><input type="checkbox" id="frRegex"/> <span data-i18n="fr_regex">Regex</span></label>
+        <label class="toggle-chip"><input type="checkbox" id="frCase"/> <span data-i18n="fr_case">Регистр</span></label>
+        <label class="toggle-chip"><input type="checkbox" id="frWhole"/> <span data-i18n="fr_word">Слово целиком</span></label>
+        <select class="storm-select" id="frScope" style="height:28px;">
+          <option value="both" data-i18n="fr_scope_both">Оба поля</option>
+          <option value="translation" data-i18n="fr_scope_tr">Перевод</option>
+          <option value="original" data-i18n="fr_scope_orig">Оригинал</option>
+        </select>
+        <span class="pill-tag tabular" id="frPreviewCount">0</span>
+      </div>
       <div class="modal-actions">
         <button class="btn-3d btn-ghost" data-close-modal="findReplModal" type="button" data-i18n="cancel">Отмена</button>
         <button class="btn-3d btn-primary" id="btnFrApply" type="button" data-i18n="apply">Применить</button>
@@ -842,12 +881,126 @@
           <div style="display:flex;gap:14px;flex-wrap:wrap;">
             <label class="toggle-label"><input type="checkbox" id="setTrGlossary" checked/> <span data-i18n="tr_use_glossary">Учитывать GLOSSARY</span></label>
             <label class="toggle-label"><input type="checkbox" id="setTrBytes" checked/> <span data-i18n="tr_respect_bytes">Лимит байтов</span></label>
+            <label class="toggle-label"><input type="checkbox" id="setTrUseTm" checked/> <span data-i18n="tr_use_tm">TM перед ИИ</span></label>
           </div>
           <button class="btn-3d btn-cyan btn-sm" id="btnTestTranslator" type="button" data-i18n="tr_test_btn">Проверить переводчик</button>
+        </div>
+        <div class="form-row" style="margin-top:6px;">
+          <label class="form-label" data-i18n="tr_custom_prompt">Инструкция стиля (ИИ / LLM)</label>
+          <input class="storm-input" id="setTrCustomPrompt" type="text" placeholder="Художественный стиль, обращение на 'ты', сохранять юмор..."/>
         </div>
       </div>
       <div class="modal-actions">
         <button class="btn-3d btn-primary" data-close-modal="settingsModal" type="button" data-i18n="done">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CAT Hub Modal (TM / Glossary / QA & Export) -->
+  <div class="modal-backdrop hidden" id="catHubModal">
+    <div class="modal-card modal-xl">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <h3 class="modal-title" data-i18n="cat_title">CAT-центр: TM, Глоссарий и QA</h3>
+          <div class="chip-group" id="catHubTabs">
+            <button class="filter-chip active" data-cat-tab="tm" type="button" data-i18n="cat_tab_tm">TM и конкорданс</button>
+            <button class="filter-chip" data-cat-tab="gl" type="button" data-i18n="cat_tab_gl">Глоссарий</button>
+            <button class="filter-chip" data-cat-tab="qa" type="button" data-i18n="cat_tab_qa">QA и форматы</button>
+          </div>
+        </div>
+        <button class="btn-icon-sm" data-close-modal="catHubModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div id="catPaneTm" class="cat-pane">
+        <div class="chip-group" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <span class="pill-tag tabular" id="catTmTotalPill">TM: 0</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn-3d btn-emerald btn-sm" id="btnTmPre100" type="button" data-i18n="cat_tm_pre_100">Предперевод 100%</button>
+            <button class="btn-3d btn-cyan btn-sm" id="btnTmPre85" type="button" data-i18n="cat_tm_pre_85">Предперевод 85%</button>
+            <button class="btn-3d btn-ghost btn-sm" id="btnTmImport" type="button" data-i18n="cat_tm_import">Импорт .TMX</button>
+            <button class="btn-3d btn-ghost btn-sm" id="btnTmExport" type="button" data-i18n="cat_tm_export">Экспорт .TMX</button>
+            <button class="btn-3d btn-ghost btn-sm" id="btnTmClear" type="button" data-i18n="cat_tm_clear">Очистить</button>
+          </div>
+        </div>
+        <div class="search-row" style="margin-top:8px;">
+          <input class="storm-input" id="tmConcInput" type="text" data-i18n-placeholder="cat_conc_ph" placeholder="Поиск по памяти переводов..."/>
+          <button class="btn-3d btn-primary btn-sm" id="btnTmConcRun" type="button" data-i18n="search">Найти</button>
+        </div>
+        <div id="tmConcResults" class="batch-table-wrap" style="margin-top:8px;"></div>
+      </div>
+      <div id="catPaneGl" class="cat-pane hidden">
+        <div class="gl-form-row">
+          <input class="storm-input" id="glSrcInp" type="text" data-i18n-placeholder="cat_gl_src" placeholder="Оригинал"/>
+          <input class="storm-input" id="glTgtInp" type="text" data-i18n-placeholder="cat_gl_tgt" placeholder="Перевод"/>
+          <input class="storm-input" id="glNoteInp" type="text" data-i18n-placeholder="cat_gl_note" placeholder="Заметка"/>
+          <label class="toggle-chip"><input type="checkbox" id="glDntChk"/> <span data-i18n="cat_gl_dnt">Не переводить</span></label>
+          <button class="btn-3d btn-primary btn-sm" id="btnGlAdd" type="button" data-i18n="cat_gl_add">Добавить</button>
+        </div>
+        <div class="chip-group" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
+          <button class="btn-3d btn-ghost btn-sm" id="btnGlImp" type="button" data-i18n="cat_gl_imp">Импорт (JSON/CSV/TBX)</button>
+          <button class="btn-3d btn-ghost btn-sm" data-gl-exp="tbx" type="button">TBX</button>
+          <button class="btn-3d btn-ghost btn-sm" data-gl-exp="csv" type="button">CSV</button>
+          <button class="btn-3d btn-ghost btn-sm" data-gl-exp="json" type="button">JSON</button>
+        </div>
+        <div id="catGlTableWrap" class="batch-table-wrap" style="margin-top:8px;"></div>
+      </div>
+      <div id="catPaneQa" class="cat-pane hidden">
+        <div id="catQaSummaryGrid" class="dossier-grid"></div>
+        <div class="card" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <b data-i18n="cat_export_lbl">Экспорт в формат</b>
+            <button class="btn-3d btn-cyan btn-sm" id="btnCatPseudo" type="button" data-i18n="cat_pseudo_btn">Псевдолокализация пустых</button>
+          </div>
+          <div class="chip-group" style="flex-wrap:wrap;gap:6px;">
+            <button class="btn-3d btn-primary btn-sm" data-exp-fmt="json" type="button">JSON</button>
+            <button class="btn-3d btn-ghost btn-sm" data-exp-fmt="csv" type="button">CSV</button>
+            <button class="btn-3d btn-ghost btn-sm" data-exp-fmt="po" type="button">Gettext .PO</button>
+            <button class="btn-3d btn-ghost btn-sm" data-exp-fmt="xliff" type="button">XLIFF 1.2</button>
+            <button class="btn-3d btn-ghost btn-sm" data-exp-fmt="tmx" type="button">TMX 1.4</button>
+            <button class="btn-3d btn-ghost btn-sm" data-exp-fmt="txt" type="button">Atlas Script .TXT</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live In-Game Dialogue Box & VWF Pixel-Width Simulator -->
+  <div class="modal-backdrop hidden" id="vwfPreviewModal">
+    <div class="modal-card modal-xl">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title" data-i18n="vwf_title">Симулятор диалогового окна и VWF</h3>
+          <div class="modal-sub" id="vwfRowMeta">-</div>
+        </div>
+        <button class="btn-icon-sm" data-close-modal="vwfPreviewModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="vwf-controls">
+        <select class="storm-select" id="vwfPresetSel" style="height:30px;">
+          <option value="nes">NES (224px, 8x8 mono, 4L)</option>
+          <option value="snes">SNES (224px, VWF, 4L)</option>
+          <option value="gb">GB / GBC (144px, 8x8 mono, 3L)</option>
+          <option value="gba">GBA (208px, VWF, 3L)</option>
+          <option value="md">Sega MD (288px, 8x8 mono, 4L)</option>
+          <option value="ps1">PS1 (288px, VWF, 4L)</option>
+          <option value="dos40">MS-DOS 40ch (320px, 8x8, 6L)</option>
+          <option value="dos80">MS-DOS 80ch (640px, 8x8, 8L)</option>
+          <option value="hd">HD UI (480px, VWF, 4L)</option>
+        </select>
+        <label class="toggle-chip"><span data-i18n="vwf_width">Ширина</span> <input class="storm-input" id="vwfWidthInp" type="number" value="224" style="width:74px;height:24px;padding:0 6px;"/>px</label>
+        <label class="toggle-chip"><span data-i18n="vwf_lines">Строк</span> <input class="storm-input" id="vwfLinesInp" type="number" value="4" style="width:52px;height:24px;padding:0 6px;"/></label>
+        <button class="btn-3d btn-emerald btn-sm" id="btnVwfAutoWrap" type="button" data-i18n="vwf_wrap">Автоперенос</button>
+        <span class="pill-tag tabular" id="vwfStatusPill">OK</span>
+      </div>
+      <div id="vwfPageTabs" class="chip-group" style="margin-top:8px;"></div>
+      <div class="vwf-screen-stage">
+        <div class="vwf-box" id="vwfBox"></div>
+      </div>
+      <div class="form-row-2" style="margin-top:8px;">
+        <div><div class="dossier-k" data-i18n="col_orig">Оригинал</div><div class="stext-orig" id="vwfOrigBox" style="max-height:110px;overflow-y:auto;"></div></div>
+        <div><div class="dossier-k" data-i18n="col_tr">Перевод</div><textarea class="stext-input" id="vwfTrEdit" rows="4" style="width:100%;min-height:86px;"></textarea></div>
       </div>
     </div>
   </div>

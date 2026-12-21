@@ -42,8 +42,18 @@
   let texEdDrawing = false;
   let texEdZoom = 3;
   let texEdUndoStack = [];
+  let texEdRedoStack = [];
+  let texEdShapeStart = null;
+  let texEdShapeSnap = null;
+  let texEdGridSize = 0;
   let trScope = "untranslated";
   let stLastDisplaySliceIds = [];
+  let stFileFilter = "";
+  let stFocusedRowId = null;
+  let stTmSuggestions = new Map();
+  let vwfRowId = null;
+  let vwfPageIdx = 0;
+  let lastDiffReport = null;
 
   /* ===== CUSTOM THEMED DROPDOWN (.storm-dd) ===== */
   let activeDd = null;
@@ -317,7 +327,8 @@
      ["setToolsDir", s.tools_dir], ["setTranslateRoot", s.translate_root], ["setPythonExe", s.python_exe], ["setAgyExe", s.agy_exe],
      ["setTrProvider", s.translator_provider || "auto"], ["setTrModel", s.translator_model || ""],
      ["setTrApiKey", s.translator_api_key || ""], ["setTrEndpoint", s.translator_endpoint || ""],
-     ["setTrSrcLang", s.translator_source_lang || "auto"], ["setTrTgtLang", s.translator_target_lang || "ru"]]
+     ["setTrSrcLang", s.translator_source_lang || "auto"], ["setTrTgtLang", s.translator_target_lang || "ru"],
+     ["setTrCustomPrompt", s.translator_custom_prompt || ""]]
       .forEach(([id, val]) => {
         const el = document.getElementById(id);
         if (el && val != null && document.activeElement !== el) el.value = val;
@@ -327,6 +338,8 @@
     if (gEl) gEl.checked = s.translator_use_glossary !== false;
     const bEl = document.getElementById("setTrBytes");
     if (bEl) bEl.checked = s.translator_respect_bytes !== false;
+    const tmEl = document.getElementById("setTrUseTm");
+    if (tmEl) tmEl.checked = s.translator_use_tm !== false;
     syncAllStormSelects();
   }
 
@@ -972,6 +985,44 @@
     if (chkDupes) chkDupes.checked = stGroupDupes;
 
     const allTexts = sp.texts || [];
+    const fileSel = document.getElementById("stFileFilter");
+    if (fileSel) {
+      const files = Array.from(new Set(allTexts.map((t) => t.source_file).filter(Boolean))).sort();
+      const prevF = stFileFilter;
+      fileSel.innerHTML = `<option value="">${esc(tr("st_file_all"))} (${files.length})</option>` +
+        files.map((f) => `<option value="${esc(f)}"${f === prevF ? " selected" : ""}>${esc(f.split(/[\\/]/).pop())}</option>`).join("");
+      syncStormSelect(fileSel);
+    }
+
+    const progBar = document.getElementById("stProgressBar");
+    if (progBar) {
+      const st = sp.stats || {};
+      const tot = st.total_texts || allTexts.length;
+      if (tot > 0) {
+        const trN = st.translated_texts || 0;
+        const appN = st.approved_texts || 0;
+        const wN = st.warning_texts || 0;
+        const incN = st.inconsistent_texts || 0;
+        const appPct = Math.round((appN / tot) * 100);
+        const trOnlyPct = Math.max(0, Math.round(((trN - appN) / tot) * 100));
+        const pct = Math.round((trN / tot) * 100);
+        progBar.classList.remove("hidden");
+        progBar.innerHTML = `
+          <b>${esc(tr("st_progress_lbl"))}: ${pct}%</b>
+          <div class="cat-prog-track"><div class="cat-prog-app" style="width:${appPct}%"></div><div class="cat-prog-tr" style="width:${trOnlyPct}%"></div></div>
+          <span class="pill-tag tabular">${trN}/${tot}</span>
+          <span class="pill-tag tabular col-emerald">${esc(tr("st_approved_lbl"))}: ${appN}</span>
+          ${wN ? `<span class="pill-tag tabular col-amber">WARN: ${wN}</span>` : ""}
+          ${incN ? `<span class="pill-tag tabular col-rose">${esc(tr("st_inc_lbl"))}: ${incN}</span>` : ""}
+          <span class="pill-tag tabular">${esc(tr("st_gl_lbl"))}: ${(sp.glossary || []).length}</span>
+          <span class="pill-tag tabular">TM: ${sp.tm_total_entries || 0}</span>
+        `;
+      } else {
+        progBar.classList.add("hidden");
+      }
+    }
+
+    const origToTrs = new Map();
     const trToOrigs = new Map();
     for (const t of allTexts) {
       const trKey = (t.translation || "").trim().toLowerCase();
@@ -979,13 +1030,22 @@
       if (!trKey || !origKey) continue;
       if (!trToOrigs.has(trKey)) trToOrigs.set(trKey, new Set());
       trToOrigs.get(trKey).add(origKey);
+      const ok = origKey.toLowerCase();
+      if (!origToTrs.has(ok)) origToTrs.set(ok, new Set());
+      origToTrs.get(ok).add(trKey);
     }
 
     const q = stTextSearch.trim().toLowerCase();
     const filtered = allTexts.filter((t) => {
+      if (stFileFilter && t.source_file !== stFileFilter) return false;
       if (stTextFilter === "untranslated" && t.translation.trim()) return false;
       if (stTextFilter === "translated" && !t.translation.trim()) return false;
       if (stTextFilter === "warn" && !t.warnings.length) return false;
+      if (stTextFilter === "review" && t.review_state !== "review") return false;
+      if (stTextFilter === "inconsistent") {
+        const s = origToTrs.get((t.original || "").trim().toLowerCase());
+        if (!t.translation.trim() || !s || s.size <= 1) return false;
+      }
       if (stTextFilter === "collisions") {
         const trKey = (t.translation || "").trim().toLowerCase();
         const origSet = trKey ? trToOrigs.get(trKey) : null;
@@ -1060,18 +1120,35 @@
       const colBadge = isCollision
         ? `<div class="stext-collision" title="${esc(tr("st_collision_tip") + ": " + otherOrigs.join(" | "))}">${esc(tr("st_collision_lbl"))} (${origSet.size})</div>`
         : "";
+      const glHits = (sp.glossary || []).filter((g) => g.source && t.original.toLowerCase().includes(g.source.toLowerCase())).slice(0, 4);
+      const glPillsHtml = glHits.length
+        ? `<div class="st-gl-pills">${glHits.map((g) => `<button class="st-gl-pill" data-insert-term="${esc(g.do_not_translate ? g.source : g.target)}" data-ins-row="${esc(t.id)}" type="button" title="${esc(g.note || g.source)}">${esc(g.source)} -&gt; ${esc(g.do_not_translate ? g.source : g.target)}</button>`).join("")}</div>`
+        : "";
+      const tmHits = (stFocusedRowId === t.id && stTmSuggestions.get(t.id)) || [];
+      const tmStripHtml = tmHits.length
+        ? `<div class="st-tm-strip">${tmHits.slice(0, 3).map((h) => `<div class="st-tm-hit" data-apply-tm="${esc(h.target)}" data-tm-row="${esc(t.id)}"><span><b>${h.score_pct}%</b> ${esc(h.target)}</span><span class="shot-dim">${esc(h.project_title || "")}</span></div>`).join("")}</div>`
+        : "";
+      const revCls = t.review_state === "approved" ? " is-approved" : (t.review_state === "review" ? " is-review" : "");
       return `
-      <div class="stext-row st-${esc(t.status)}">
+      <div class="stext-row st-${esc(t.status)}${revCls}">
         <div class="stext-meta">
           <div class="stext-meta-top"><b>#${t.index}</b><span class="tag-pill">${esc(t.encoding)}</span>${ptrPill}${dupePill}</div>
           ${locHtml}
           <div class="stext-meta-file" title="${esc(t.source_file)}">${esc(t.source_file)}</div>
         </div>
-        <div class="stext-orig">${renderOrigWithCtrlTokens(t.original)}</div>
-        <textarea class="stext-input" data-st-tids="${esc(tidsJson)}" rows="1" placeholder="...">${esc(t.translation)}</textarea>
+        <div class="stext-orig">${renderOrigWithCtrlTokens(t.original)}${glPillsHtml}</div>
+        <div style="display:flex;flex-direction:column;min-width:0;">
+          <textarea class="stext-input" data-st-tids="${esc(tidsJson)}" data-row-id="${esc(t.id)}" rows="1" placeholder="...">${esc(t.translation)}</textarea>
+          ${tmStripHtml}
+        </div>
         <div class="stext-status">
           <span class="tabular">${t.byte_len}${(t.max_bytes != null && t.max_bytes > 0) ? " / " + t.max_bytes : ""} B</span>
           <button class="st-tr-btn" data-tr-ids="${esc(tidsJson)}" type="button">${esc(tr("tr_row_btn"))}</button>
+          <div class="st-rev-btns">
+            <button class="st-rev-btn ${t.review_state === "approved" ? "active-app" : ""}" data-rev-id="${esc(t.id)}" data-rev-val="${t.review_state === "approved" ? "" : "approved"}" type="button" title="${esc(tr("row_approve"))}">${esc(tr("row_approve"))}</button>
+            <button class="st-rev-btn ${t.review_state === "review" ? "active-rev" : ""}" data-rev-id="${esc(t.id)}" data-rev-val="${t.review_state === "review" ? "" : "review"}" type="button" title="${esc(tr("row_review"))}">${esc(tr("row_review"))}</button>
+            <button class="st-rev-btn" data-vwf-id="${esc(t.id)}" type="button">VWF</button>
+          </div>
           ${colBadge}
           ${(t.warnings || []).map((w) => `<div class="${t.status === "error" ? "stext-err" : "stext-warn"}">${esc(w)}</div>`).join("")}
         </div>
@@ -1080,6 +1157,33 @@
 
     list.querySelectorAll("[data-st-tids]").forEach((ta) => {
       ta.addEventListener("input", () => autoSizeTextarea(ta));
+      ta.addEventListener("focus", () => {
+        const rid = ta.dataset.rowId;
+        if (rid && rid !== stFocusedRowId) {
+          stFocusedRowId = rid;
+          const rowObj = allTexts.find((x) => x.id === rid);
+          if (rowObj && (appState.studio_project.tm_total_entries || 0) > 0 && !stTmSuggestions.has(rid)) {
+            sendIpc("studio_tm_suggest", { id: rid, text: rowObj.original });
+          }
+        }
+      });
+      ta.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          const rid = ta.dataset.rowId;
+          ta.dispatchEvent(new Event("change"));
+          if (rid) sendIpc("studio_set_review_state", { id: rid, state: "approved" });
+          const allTas = Array.from(list.querySelectorAll("[data-st-tids]"));
+          const idx = allTas.indexOf(ta);
+          if (idx >= 0 && idx + 1 < allTas.length) allTas[idx + 1].focus();
+        } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+          e.preventDefault();
+          const allTas = Array.from(list.querySelectorAll("[data-st-tids]"));
+          const idx = allTas.indexOf(ta);
+          const next = e.key === "ArrowDown" ? idx + 1 : idx - 1;
+          if (next >= 0 && next < allTas.length) allTas[next].focus();
+        }
+      });
       ta.onchange = () => {
         let ids = [];
         try { ids = JSON.parse(ta.dataset.stTids || "[]"); } catch (_) {}
@@ -1088,6 +1192,28 @@
         } else if (ids.length === 1) {
           sendIpc("studio_edit_text", { id: ids[0], value: ta.value });
         }
+      };
+    });
+    list.querySelectorAll("[data-rev-id]").forEach((btn) => {
+      btn.onclick = () => sendIpc("studio_set_review_state", { id: btn.dataset.revId, state: btn.dataset.revVal });
+    });
+    list.querySelectorAll("[data-vwf-id]").forEach((btn) => {
+      btn.onclick = () => openVwfPreview(btn.dataset.vwfId);
+    });
+    list.querySelectorAll("[data-insert-term]").forEach((btn) => {
+      btn.onclick = () => {
+        const ta = list.querySelector(`textarea[data-row-id="${CSS.escape(btn.dataset.insRow)}"]`);
+        if (ta) {
+          const pos = ta.selectionStart ?? ta.value.length;
+          ta.value = ta.value.slice(0, pos) + btn.dataset.insertTerm + ta.value.slice(pos);
+          autoSizeTextarea(ta);
+          ta.dispatchEvent(new Event("change"));
+        }
+      };
+    });
+    list.querySelectorAll("[data-apply-tm]").forEach((el) => {
+      el.onclick = () => {
+        sendIpc("studio_edit_text", { id: el.dataset.tmRow, value: el.dataset.applyTm });
       };
     });
     list.querySelectorAll("[data-toggle-group]").forEach((btn) => {
@@ -1173,6 +1299,7 @@
     if (!tx) return;
     texEdId = texId;
     texEdUndoStack = [];
+    texEdRedoStack = [];
     document.getElementById("texEdTitle").textContent = `${tx.name} (${tx.width}x${tx.height})`;
     const canvas = document.getElementById("texEdCanvas");
     const ctx = canvas.getContext("2d");
@@ -1191,9 +1318,191 @@
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0);
+      extractTexPaletteSwatches(ctx, canvas.width, canvas.height);
+      updateTexGridOverlay();
       openModal("texEditorModal");
     };
     img.src = tx.edited_url || tx.original_url || "";
+  }
+
+  function extractTexPaletteSwatches(ctx, w, h) {
+    const bar = document.getElementById("texEdPaletteBar");
+    if (!bar) return;
+    const data = ctx.getImageData(0, 0, Math.min(w, 256), Math.min(h, 256)).data;
+    const seen = new Set();
+    const pal = [];
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 16) continue;
+      const hex = "#" + [data[i], data[i + 1], data[i + 2]].map((v) => v.toString(16).padStart(2, "0")).join("");
+      if (!seen.has(hex)) {
+        seen.add(hex);
+        pal.push(hex);
+        if (pal.length >= 64) break;
+      }
+    }
+    bar.innerHTML = pal.map((hex) => `<button class="tex-swatch" data-swatch="${hex}" style="background:${hex}" title="${hex}" type="button"></button>`).join("");
+    bar.querySelectorAll("[data-swatch]").forEach((b) => {
+      b.onclick = () => {
+        document.getElementById("texEdColor").value = b.dataset.swatch;
+        bar.querySelectorAll(".tex-swatch").forEach((x) => x.classList.toggle("active", x === b));
+      };
+    });
+  }
+
+  function updateTexGridOverlay() {
+    const grid = document.getElementById("texEdGridOverlay");
+    if (!grid) return;
+    if (!texEdGridSize) {
+      grid.classList.add("hidden");
+      return;
+    }
+    grid.classList.remove("hidden");
+    const step = texEdGridSize * texEdZoom;
+    grid.style.backgroundSize = `${step}px ${step}px`;
+  }
+
+  function floodFillCanvas(ctx, w, h, sx, sy, hexColor) {
+    const img = ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const idx = (y, x) => (y * w + x) * 4;
+    if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
+    const s0 = idx(sy, sx);
+    const tr = d[s0], tg = d[s0 + 1], tb = d[s0 + 2], ta = d[s0 + 3];
+    const [nr, ng, nb] = hexToRgb(hexColor) || [255, 255, 255];
+    if (tr === nr && tg === ng && tb === nb && ta === 255) return;
+    const stack = [[sx, sy]];
+    const visited = new Uint8Array(w * h);
+    while (stack.length) {
+      const [x, y] = stack.pop();
+      if (x < 0 || y < 0 || x >= w || y >= h) continue;
+      const vi = y * w + x;
+      if (visited[vi]) continue;
+      const p = vi * 4;
+      if (Math.abs(d[p] - tr) > 4 || Math.abs(d[p + 1] - tg) > 4 || Math.abs(d[p + 2] - tb) > 4 || Math.abs(d[p + 3] - ta) > 4) continue;
+      visited[vi] = 1;
+      d[p] = nr; d[p + 1] = ng; d[p + 2] = nb; d[p + 3] = 255;
+      stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  function drawBresenhamLine(ctx, x0, y0, x1, y1, color, sz) {
+    ctx.fillStyle = color;
+    let dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    let dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    while (true) {
+      ctx.fillRect(x0 - Math.floor(sz / 2), y0 - Math.floor(sz / 2), sz, sz);
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) { err += dy; x0 += sx; }
+      if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+  }
+
+  const VWF_PRESETS = {
+    nes:   { w: 224, lines: 4, mono: true,  charPx: 8 },
+    snes:  { w: 224, lines: 4, mono: false, charPx: 7 },
+    gb:    { w: 144, lines: 3, mono: true,  charPx: 8 },
+    gba:   { w: 208, lines: 3, mono: false, charPx: 6 },
+    md:    { w: 288, lines: 4, mono: true,  charPx: 8 },
+    ps1:   { w: 288, lines: 4, mono: false, charPx: 7 },
+    dos40: { w: 320, lines: 6, mono: true,  charPx: 8 },
+    dos80: { w: 640, lines: 8, mono: true,  charPx: 8 },
+    hd:    { w: 480, lines: 4, mono: false, charPx: 8 },
+  };
+
+  function measureVwfLinePx(line, preset) {
+    const clean = line.replace(/\[[A-Za-z0-9_:/\- ]+\]|\{[A-Za-z0-9_]+\}|%\d*\$?[sdfuxXoc%]/g, "");
+    if (preset.mono) return clean.length * preset.charPx;
+    let px = 0;
+    for (const ch of clean) {
+      if (ch === " ") px += 3;
+      else if ("ijlI!.,:;'|".includes(ch)) px += 3;
+      else if ("ft()[]-".includes(ch)) px += 4;
+      else if ("mMwWЖШЩЮФЫ".includes(ch)) px += 8;
+      else if (ch.charCodeAt(0) > 0x2E80) px += 12;
+      else px += 6;
+    }
+    return px;
+  }
+
+  function openVwfPreview(rowId) {
+    const sp = appState && appState.studio_project;
+    if (!sp || !(sp.texts || []).length) return;
+    const row = (rowId && sp.texts.find((t) => t.id === rowId)) || sp.texts.find((t) => t.id === stFocusedRowId) || sp.texts[0];
+    if (!row) return;
+    vwfRowId = row.id;
+    vwfPageIdx = 0;
+    document.getElementById("vwfRowMeta").textContent = `#${row.index} | ${row.source_file} @ ${row.location} | ${row.encoding}`;
+    document.getElementById("vwfOrigBox").textContent = row.original || "";
+    document.getElementById("vwfTrEdit").value = row.translation || row.original || "";
+    renderVwfBox();
+    openModal("vwfPreviewModal");
+  }
+
+  function renderVwfBox() {
+    const presetKey = document.getElementById("vwfPresetSel").value || "nes";
+    const preset = VWF_PRESETS[presetKey] || VWF_PRESETS.nes;
+    const boxW = Math.max(80, Number(document.getElementById("vwfWidthInp").value) || preset.w);
+    const maxL = Math.max(1, Number(document.getElementById("vwfLinesInp").value) || preset.lines);
+    const raw = document.getElementById("vwfTrEdit").value || "";
+    const pages = raw.split(/\[WAIT\]/g);
+    if (vwfPageIdx >= pages.length) vwfPageIdx = 0;
+    const tabs = document.getElementById("vwfPageTabs");
+    tabs.innerHTML = pages.length > 1
+      ? pages.map((_, i) => `<button class="filter-chip ${i === vwfPageIdx ? "active" : ""}" data-vp="${i}" type="button">Page ${i + 1}</button>`).join("")
+      : "";
+    tabs.querySelectorAll("[data-vp]").forEach((b) => { b.onclick = () => { vwfPageIdx = Number(b.dataset.vp); renderVwfBox(); }; });
+
+    const lines = (pages[vwfPageIdx] || "").replace(/^\n+|\n+$/g, "").split("\n");
+    let anyOver = lines.length > maxL;
+    const box = document.getElementById("vwfBox");
+    box.style.width = `${Math.min(720, Math.max(180, boxW + 44))}px`;
+    box.innerHTML = lines.map((ln, idx) => {
+      const px = measureVwfLinePx(ln, preset);
+      const ov = px > boxW || idx >= maxL;
+      if (ov) anyOver = true;
+      return `<div class="vwf-line ${ov ? "overflow" : ""}"><span>${esc(ln || " ")}</span><span class="vwf-line-px">${px}/${boxW}px</span></div>`;
+    }).join("");
+    const pill = document.getElementById("vwfStatusPill");
+    pill.textContent = anyOver ? tr("vwf_overflow") : tr("vwf_ok");
+    pill.className = `pill-tag tabular ${anyOver ? "col-rose" : "col-emerald"}`;
+  }
+
+  function renderCatHub(tabName) {
+    const sp = appState && appState.studio_project;
+    if (!sp) return;
+    document.querySelectorAll("[data-cat-tab]").forEach((b) => b.classList.toggle("active", b.dataset.catTab === tabName));
+    document.getElementById("catPaneTm").classList.toggle("hidden", tabName !== "tm");
+    document.getElementById("catPaneGl").classList.toggle("hidden", tabName !== "gl");
+    document.getElementById("catPaneQa").classList.toggle("hidden", tabName !== "qa");
+    document.getElementById("catTmTotalPill").textContent = `${tr("cat_tm_total")}: ${sp.tm_total_entries || 0}`;
+    if (tabName === "tm") {
+      sendIpc("studio_tm_concordance", { query: document.getElementById("tmConcInput").value.trim() });
+    } else if (tabName === "gl") {
+      const terms = sp.glossary || [];
+      document.getElementById("catGlTableWrap").innerHTML = terms.length
+        ? `<table class="batch-table"><thead><tr><th>${esc(tr("cat_gl_src"))}</th><th>${esc(tr("cat_gl_tgt"))}</th><th>${esc(tr("cat_gl_note"))}</th><th>DNT</th><th></th></tr></thead><tbody>` +
+          terms.map((t) => `<tr><td><b>${esc(t.source)}</b></td><td>${esc(t.target)}</td><td>${esc(t.note || "-")}</td><td>${t.do_not_translate ? "YES" : "-"}</td><td><button class="btn-3d btn-ghost btn-sm" data-del-gl="${esc(t.id)}" type="button">X</button></td></tr>`).join("") +
+          `</tbody></table>`
+        : `<div class="empty-state" style="padding:14px;">${esc(tr("st_empty"))}</div>`;
+      document.querySelectorAll("[data-del-gl]").forEach((b) => { b.onclick = () => sendIpc("studio_glossary_delete", { id: b.dataset.delGl }); });
+    } else if (tabName === "qa") {
+      const qa = sp.cat_qa || {};
+      const cells = [
+        [tr("st_inc_lbl"), qa.inconsistent_groups || 0],
+        [tr("st_gl_lbl"), qa.glossary_violations || 0],
+        [tr("cat_qa_nums"), qa.number_mismatches || 0],
+        [tr("cat_qa_brackets"), qa.bracket_mismatches || 0],
+        [tr("cat_qa_spaces"), qa.space_issues || 0],
+        [tr("st_approved_lbl"), qa.approved_count || 0],
+        [tr("st_review_lbl"), qa.review_count || 0],
+      ];
+      document.getElementById("catQaSummaryGrid").innerHTML = cells.map(([k, v]) =>
+        `<div class="dossier-cell"><div class="dossier-k">${esc(k)}</div><div class="dossier-v" style="font-size:16px;font-weight:800;">${v}</div></div>`
+      ).join("");
+    }
   }
 
   function renderStudioMedia(sp) {
@@ -1217,9 +1526,12 @@
       ? (cur.kind === "video" ? `<video class="media-preview" src="${esc(cur.media_url)}" controls></video>` : `<audio src="${esc(cur.media_url)}" controls style="width:100%"></audio>`)
       : `<button class="btn-3d btn-ghost btn-sm" id="btnOpenExtMedia" type="button">${esc(tr("open_folder"))}</button>`;
     detail.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <b>${esc(cur.name)}</b>
-        <button class="btn-3d btn-primary btn-sm" id="btnAddCue" type="button">+ Cue</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn-3d btn-cyan btn-sm" id="btnAutoTrSubs" type="button">${esc(tr("sub_auto_tr"))}</button>
+          <button class="btn-3d btn-primary btn-sm" id="btnAddCue" type="button">+ Cue</button>
+        </div>
       </div>
       ${player}
       <div style="display:flex;flex-direction:column;gap:6px;max-height:360px;overflow-y:auto;">
@@ -1234,6 +1546,8 @@
       </div>`;
     const extBtn = document.getElementById("btnOpenExtMedia");
     if (extBtn) extBtn.onclick = () => sendIpc("studio_open_media_external", { path: cur.file_path });
+    const atrBtn = document.getElementById("btnAutoTrSubs");
+    if (atrBtn) atrBtn.onclick = () => sendIpc("studio_translate_subtitles", { media_id: cur.id });
     document.getElementById("btnAddCue").onclick = () => sendIpc("studio_add_subtitle_cue", { media_id: cur.id });
     detail.querySelectorAll("[data-cue-tr],[data-cue-start],[data-cue-end]").forEach((inp) => {
       inp.onchange = () => {
@@ -1506,6 +1820,47 @@
     if (dp) dp.textContent = (res.disasm_lines || []).join("\n");
     if (oi) oi.value = "0x" + reHexOffset.toString(16).toUpperCase();
   };
+  window.__stormTmSuggestResult = (data) => {
+    if (!data || !data.id) return;
+    stTmSuggestions.set(data.id, data.suggestions || []);
+    if (appState && appState.studio_project && activeTab === "studioTexts" && stFocusedRowId === data.id) {
+      renderStudioTexts(appState.studio_project);
+    }
+  };
+  window.__stormTmConcordanceResult = (entries) => {
+    const wrap = document.getElementById("tmConcResults");
+    if (!wrap) return;
+    if (!entries || !entries.length) {
+      wrap.innerHTML = `<div class="empty-state" style="padding:14px;">${esc(tr("st_empty"))}</div>`;
+      return;
+    }
+    wrap.innerHTML = `<table class="batch-table"><thead><tr><th>${esc(tr("cat_gl_src"))}</th><th>${esc(tr("cat_gl_tgt"))}</th><th>Project</th><th>x</th></tr></thead><tbody>` +
+      entries.map((e) => `<tr><td>${esc(e.source)}</td><td><b>${esc(e.target)}</b></td><td>${esc(e.project_title || "-")}</td><td class="tabular">${e.usage_count || 1}</td></tr>`).join("") +
+      `</tbody></table>`;
+  };
+  window.__stormReplacePreviewCount = (res) => {
+    const el = document.getElementById("frPreviewCount");
+    if (!el || !res) return;
+    el.textContent = res.ok ? String(res.count) : "ERR";
+    el.title = res.error || "";
+  };
+  window.__stormReHexDiffResult = (rep) => {
+    lastDiffReport = rep;
+    const body = document.getElementById("reHexDiffBody");
+    if (!body || !rep) return;
+    if (rep.is_archive) {
+      const rows = (rep.archive_changes || []).map((c) =>
+        `<tr><td><span class="tag-pill">${esc(c.status)}</span></td><td>${esc(c.path)}</td><td class="tabular">${c.orig_size} -&gt; ${c.new_size} B</td><td class="tabular">${c.orig_crc.toString(16).toUpperCase()} -&gt; ${c.new_crc.toString(16).toUpperCase()}</td></tr>`
+      ).join("");
+      body.innerHTML = `<div style="margin-bottom:6px;"><b>${esc(rep.summary)}</b></div>` +
+        (rows ? `<div class="batch-table-wrap"><table class="batch-table"><thead><tr><th>Status</th><th>Path</th><th>Size</th><th>CRC32</th></tr></thead><tbody>${rows}</tbody></table></div>` : "");
+    } else {
+      const hunks = (rep.hunks || []).map((h) =>
+        `<div class="diff-hunk"><div><b>@0x${h.offset.toString(16).toUpperCase()}</b> (${h.length} B)</div><div class="diff-del">- ${esc(h.orig_hex)} | ${esc(h.orig_ascii)}</div><div class="diff-add">+ ${esc(h.patched_hex)} | ${esc(h.patched_ascii)}</div></div>`
+      ).join("");
+      body.innerHTML = `<div style="margin-bottom:6px;"><b>${esc(rep.summary)}</b></div>${hunks || "-"}`;
+    }
+  };
   window.__stormRelSearchResult = (hits) => {
     const wrap = document.getElementById("relSearchResults");
     if (!wrap) return;
@@ -1598,6 +1953,12 @@
     document.getElementById("btnStAudit").onclick = () => sendIpc("studio_audit_build");
     document.getElementById("btnReExportIps").onclick = () => sendIpc("studio_export_patch", { format: "ips" });
     document.getElementById("btnReExportBps").onclick = () => sendIpc("studio_export_patch", { format: "bps" });
+    const btnUps = document.getElementById("btnReExportUps");
+    if (btnUps) btnUps.onclick = () => sendIpc("studio_export_patch", { format: "ups" });
+    const btnApplyP = document.getElementById("btnReApplyPatch");
+    if (btnApplyP) btnApplyP.onclick = () => sendIpc("studio_apply_patch_file");
+    const btnDiff = document.getElementById("btnReRunDiff");
+    if (btnDiff) btnDiff.onclick = () => sendIpc("studio_re_hex_diff");
     document.getElementById("btnReExportSpec").onclick = () => sendIpc("studio_export_romhack_spec");
     document.getElementById("btnStUnlockAll").onclick = () => sendIpc("studio_apply_all_safe_unlocks");
     document.getElementById("btnStCreateBranch").onclick = () => {
@@ -1620,10 +1981,89 @@
     window.addEventListener("resize", () => {
       if (activeTab === "studioTexts") requestAnimationFrame(autoSizeAllStudioTextareas);
     });
-    document.getElementById("btnStFindRepl").onclick = () => openModal("findReplModal");
+    const fileSelEl = document.getElementById("stFileFilter");
+    if (fileSelEl) fileSelEl.onchange = (e) => { stFileFilter = e.target.value; stTextPage = 0; if (appState && appState.studio_project) renderStudioTexts(appState.studio_project); };
+    const reqFrPreview = () => {
+      sendIpc("studio_preview_replace", {
+        find: document.getElementById("frFind").value,
+        use_regex: document.getElementById("frRegex").checked,
+        case_sensitive: document.getElementById("frCase").checked,
+        whole_word: document.getElementById("frWhole").checked,
+        scope: document.getElementById("frScope").value,
+      });
+    };
+    document.getElementById("btnStFindRepl").onclick = () => { openModal("findReplModal"); reqFrPreview(); };
+    ["frFind", "frRegex", "frCase", "frWhole", "frScope"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) { el.oninput = reqFrPreview; el.onchange = reqFrPreview; }
+    });
     document.getElementById("btnFrApply").onclick = () => {
-      sendIpc("studio_batch_replace", { find: document.getElementById("frFind").value, replace: document.getElementById("frRepl").value });
+      sendIpc("studio_batch_replace_adv", {
+        find: document.getElementById("frFind").value,
+        replace: document.getElementById("frRepl").value,
+        use_regex: document.getElementById("frRegex").checked,
+        case_sensitive: document.getElementById("frCase").checked,
+        whole_word: document.getElementById("frWhole").checked,
+        scope: document.getElementById("frScope").value,
+      });
       closeModal("findReplModal");
+    };
+    document.getElementById("btnStCatHub").onclick = () => { openModal("catHubModal"); renderCatHub("tm"); };
+    document.querySelectorAll("[data-cat-tab]").forEach((b) => { b.onclick = () => renderCatHub(b.dataset.catTab); });
+    document.getElementById("btnTmPre100").onclick = () => sendIpc("studio_tm_pretranslate", { min_pct: 100 });
+    document.getElementById("btnTmPre85").onclick = () => sendIpc("studio_tm_pretranslate", { min_pct: 85 });
+    document.getElementById("btnTmImport").onclick = () => sendIpc("studio_tm_import_tmx");
+    document.getElementById("btnTmExport").onclick = () => sendIpc("studio_tm_export_tmx");
+    document.getElementById("btnTmClear").onclick = () => sendIpc("studio_tm_clear");
+    document.getElementById("btnTmConcRun").onclick = () => sendIpc("studio_tm_concordance", { query: document.getElementById("tmConcInput").value.trim() });
+    document.getElementById("tmConcInput").onkeydown = (e) => { if (e.key === "Enter") sendIpc("studio_tm_concordance", { query: e.target.value.trim() }); };
+    document.getElementById("btnGlAdd").onclick = () => {
+      const src = document.getElementById("glSrcInp").value.trim();
+      const tgt = document.getElementById("glTgtInp").value.trim();
+      const note = document.getElementById("glNoteInp").value.trim();
+      const dnt = document.getElementById("glDntChk").checked;
+      if (!src) return;
+      sendIpc("studio_glossary_upsert", { id: "", source: src, target: dnt ? src : tgt, note, case_sensitive: false, do_not_translate: dnt });
+      document.getElementById("glSrcInp").value = "";
+      document.getElementById("glTgtInp").value = "";
+      document.getElementById("glNoteInp").value = "";
+      setTimeout(() => renderCatHub("gl"), 120);
+    };
+    document.getElementById("btnGlImp").onclick = () => sendIpc("studio_glossary_import");
+    document.querySelectorAll("[data-gl-exp]").forEach((b) => { b.onclick = () => sendIpc("studio_glossary_export", { format: b.dataset.glExp }); });
+    document.getElementById("btnCatPseudo").onclick = () => sendIpc("studio_pseudo_localize", { scope: "untranslated" });
+    document.querySelectorAll("[data-exp-fmt]").forEach((b) => { b.onclick = () => sendIpc("studio_export_texts", { format: b.dataset.expFmt }); });
+
+    document.getElementById("btnStBoxPreview").onclick = () => openVwfPreview(stFocusedRowId);
+    document.getElementById("vwfPresetSel").onchange = (e) => {
+      const p = VWF_PRESETS[e.target.value];
+      if (p) { document.getElementById("vwfWidthInp").value = p.w; document.getElementById("vwfLinesInp").value = p.lines; }
+      renderVwfBox();
+    };
+    document.getElementById("vwfWidthInp").oninput = renderVwfBox;
+    document.getElementById("vwfLinesInp").oninput = renderVwfBox;
+    document.getElementById("vwfTrEdit").oninput = () => {
+      renderVwfBox();
+      if (vwfRowId) sendIpc("studio_edit_text", { id: vwfRowId, value: document.getElementById("vwfTrEdit").value });
+    };
+    document.getElementById("btnVwfAutoWrap").onclick = () => {
+      const preset = VWF_PRESETS[document.getElementById("vwfPresetSel").value] || VWF_PRESETS.nes;
+      const boxW = Math.max(80, Number(document.getElementById("vwfWidthInp").value) || preset.w);
+      const raw = document.getElementById("vwfTrEdit").value || "";
+      const wrappedPages = raw.split(/\[WAIT\]/g).map((pg) => {
+        const words = pg.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+        const out = [];
+        let cur = "";
+        for (const w of words) {
+          const cand = cur ? `${cur} ${w}` : w;
+          if (measureVwfLinePx(cand, preset) <= boxW || !cur) cur = cand;
+          else { out.push(cur); cur = w; }
+        }
+        if (cur) out.push(cur);
+        return out.join("\n");
+      });
+      document.getElementById("vwfTrEdit").value = wrappedPages.join("\n[WAIT]\n");
+      document.getElementById("vwfTrEdit").dispatchEvent(new Event("input"));
     };
     document.getElementById("btnStSanitize").onclick = () => sendIpc("studio_sanitize_texts");
     document.getElementById("btnStAutoTranslate").onclick = () => {
@@ -1690,10 +2130,28 @@
     });
     document.getElementById("texEdOnion").oninput = (e) => { document.getElementById("texEdOnionImg").style.opacity = String(Number(e.target.value) / 100); };
     document.getElementById("texEdZoomBtn").onclick = () => {
-      texEdZoom = texEdZoom === 3 ? 6 : texEdZoom === 6 ? 1 : 3;
+      const levels = [1, 2, 4, 6, 8, 12];
+      const next = levels.find((l) => l > texEdZoom) || 1;
+      texEdZoom = next;
       texCanvas.style.width = `${texCanvas.width * texEdZoom}px`;
       texCanvas.style.height = `${texCanvas.height * texEdZoom}px`;
       document.getElementById("texEdZoomBtn").textContent = `Zoom ${texEdZoom}x`;
+      updateTexGridOverlay();
+    };
+    document.getElementById("texEdGridSel").onchange = (e) => { texEdGridSize = Number(e.target.value) || 0; updateTexGridOverlay(); };
+    document.getElementById("texEdFlipH").onclick = () => {
+      texEdUndoStack.push(texCtx.getImageData(0, 0, texCanvas.width, texCanvas.height));
+      texEdRedoStack = [];
+      const tmp = document.createElement("canvas"); tmp.width = texCanvas.width; tmp.height = texCanvas.height;
+      const tctx = tmp.getContext("2d"); tctx.translate(tmp.width, 0); tctx.scale(-1, 1); tctx.drawImage(texCanvas, 0, 0);
+      texCtx.clearRect(0, 0, texCanvas.width, texCanvas.height); texCtx.drawImage(tmp, 0, 0);
+    };
+    document.getElementById("texEdFlipV").onclick = () => {
+      texEdUndoStack.push(texCtx.getImageData(0, 0, texCanvas.width, texCanvas.height));
+      texEdRedoStack = [];
+      const tmp = document.createElement("canvas"); tmp.width = texCanvas.width; tmp.height = texCanvas.height;
+      const tctx = tmp.getContext("2d"); tctx.translate(0, tmp.height); tctx.scale(1, -1); tctx.drawImage(texCanvas, 0, 0);
+      texCtx.clearRect(0, 0, texCanvas.width, texCanvas.height); texCtx.drawImage(tmp, 0, 0);
     };
     const canvasPoint = (e) => {
       const r = texCanvas.getBoundingClientRect();
@@ -1714,6 +2172,17 @@
       }
       texEdUndoStack.push(texCtx.getImageData(0, 0, texCanvas.width, texCanvas.height));
       if (texEdUndoStack.length > 30) texEdUndoStack.shift();
+      texEdRedoStack = [];
+      if (texEdTool === "fill") {
+        floodFillCanvas(texCtx, texCanvas.width, texCanvas.height, pt.x, pt.y, document.getElementById("texEdColor").value);
+        return;
+      }
+      if (texEdTool === "line" || texEdTool === "rect") {
+        texEdShapeStart = pt;
+        texEdShapeSnap = texCtx.getImageData(0, 0, texCanvas.width, texCanvas.height);
+        texEdDrawing = true;
+        return;
+      }
       if (texEdTool === "text") {
         const txt = document.getElementById("texEdTextInput").value;
         if (txt) {
@@ -1725,9 +2194,31 @@
       }
       texEdDrawing = true; paintAt(pt);
     });
-    texCanvas.addEventListener("mousemove", (e) => { if (texEdDrawing) paintAt(canvasPoint(e)); });
-    window.addEventListener("mouseup", () => { texEdDrawing = false; });
-    document.getElementById("texEdUndoBtn").onclick = () => { const prev = texEdUndoStack.pop(); if (prev) texCtx.putImageData(prev, 0, 0); };
+    texCanvas.addEventListener("mousemove", (e) => {
+      if (!texEdDrawing) return;
+      const pt = canvasPoint(e);
+      if ((texEdTool === "line" || texEdTool === "rect") && texEdShapeStart && texEdShapeSnap) {
+        texCtx.putImageData(texEdShapeSnap, 0, 0);
+        const col = document.getElementById("texEdColor").value;
+        const sz = Number(document.getElementById("texEdSize").value) || 1;
+        if (texEdTool === "line") drawBresenhamLine(texCtx, texEdShapeStart.x, texEdShapeStart.y, pt.x, pt.y, col, sz);
+        else {
+          texCtx.strokeStyle = col; texCtx.lineWidth = sz;
+          texCtx.strokeRect(Math.min(texEdShapeStart.x, pt.x) + 0.5, Math.min(texEdShapeStart.y, pt.y) + 0.5, Math.abs(pt.x - texEdShapeStart.x), Math.abs(pt.y - texEdShapeStart.y));
+        }
+      } else {
+        paintAt(pt);
+      }
+    });
+    window.addEventListener("mouseup", () => { texEdDrawing = false; texEdShapeStart = null; texEdShapeSnap = null; });
+    document.getElementById("texEdUndoBtn").onclick = () => {
+      const prev = texEdUndoStack.pop();
+      if (prev) { texEdRedoStack.push(texCtx.getImageData(0, 0, texCanvas.width, texCanvas.height)); texCtx.putImageData(prev, 0, 0); }
+    };
+    document.getElementById("texEdRedoBtn").onclick = () => {
+      const nxt = texEdRedoStack.pop();
+      if (nxt) { texEdUndoStack.push(texCtx.getImageData(0, 0, texCanvas.width, texCanvas.height)); texCtx.putImageData(nxt, 0, 0); }
+    };
     document.getElementById("texEdSaveBtn").onclick = () => {
       if (texEdId) { sendIpc("studio_save_texture_canvas", { id: texEdId, data_url: texCanvas.toDataURL("image/png") }); closeModal("texEditorModal"); }
     };
@@ -1778,11 +2269,13 @@
      ["setToolsDir", "tools_dir"], ["setTranslateRoot", "translate_root"], ["setPythonExe", "python_exe"], ["setAgyExe", "agy_exe"],
      ["setTrProvider", "translator_provider"], ["setTrModel", "translator_model"],
      ["setTrApiKey", "translator_api_key"], ["setTrEndpoint", "translator_endpoint"],
-     ["setTrSrcLang", "translator_source_lang"], ["setTrTgtLang", "translator_target_lang"]]
+     ["setTrSrcLang", "translator_source_lang"], ["setTrTgtLang", "translator_target_lang"],
+     ["setTrCustomPrompt", "translator_custom_prompt"]]
       .forEach(([id, key]) => { document.getElementById(id).onchange = (e) => updateSettingsField({ [key]: e.target.value }); });
     document.getElementById("setAlwaysOnTop").onchange = (e) => updateSettingsField({ always_on_top: e.target.checked });
     document.getElementById("setTrGlossary").onchange = (e) => updateSettingsField({ translator_use_glossary: e.target.checked });
     document.getElementById("setTrBytes").onchange = (e) => updateSettingsField({ translator_respect_bytes: e.target.checked });
+    document.getElementById("setTrUseTm").onchange = (e) => updateSettingsField({ translator_use_tm: e.target.checked });
     document.getElementById("btnTestTranslator").onclick = () => sendIpc("test_translator");
 
     // Lightbox & Annotation Modal
@@ -1841,6 +2334,7 @@
         const open = Array.from(document.querySelectorAll(".modal-backdrop:not(.hidden)"));
         if (open.length) open[open.length - 1].classList.add("hidden");
       } else if ((e.ctrlKey || e.metaKey) && appState && appState.settings.app_mode === "studio") {
+        if (e.key.toLowerCase() === "h") { e.preventDefault(); openModal("findReplModal"); return; }
         const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
         if (tag === "input" || tag === "textarea") return;
         if (e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); sendIpc("studio_undo"); }

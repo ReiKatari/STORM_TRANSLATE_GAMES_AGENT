@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod beyond_rules;
+mod cat_engine;
 mod deconstructor;
 mod emulator_bridge;
 mod exporter;
@@ -1420,7 +1421,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     return;
                 };
                 if !orig_p.is_file() {
-                    ctrl.send_toast("warn", "Экспорт IPS/BPS доступен для одиночного ROM/файла.");
+                    ctrl.send_toast("warn", "Экспорт IPS/BPS/UPS доступен для одиночного ROM/файла.");
                     return;
                 }
                 let ctrl_c = ctrl.clone();
@@ -1432,10 +1433,10 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     {
                         match (std::fs::read(&orig_p), std::fs::read(&built_p)) {
                             (Ok(a), Ok(b)) => {
-                                let res = if fmt == "ips" {
-                                    re_workbench::build_ips_patch(&a, &b)
-                                } else {
-                                    Ok(re_workbench::build_bps_patch(&a, &b))
+                                let res = match fmt.as_str() {
+                                    "ips" => re_workbench::build_ips_patch(&a, &b),
+                                    "ups" => Ok(re_workbench::build_ups_patch(&a, &b)),
+                                    _ => Ok(re_workbench::build_bps_patch(&a, &b)),
                                 };
                                 match res {
                                     Ok(bytes) => match std::fs::write(&dest, &bytes) {
@@ -1450,6 +1451,320 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     }
                 });
             }
+        }
+        "studio_apply_patch_file" => {
+            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| {
+                (PathBuf::from(&s.persisted.source_path), s.project_dir.clone(), s.title.clone())
+            });
+            let Some((orig_p, pdir, title)) = ctx_opt else {
+                ctrl.send_toast("warn", "Сначала откройте исходный файл/ROM.");
+                return;
+            };
+            if !orig_p.is_file() {
+                ctrl.send_toast("warn", "Применение патча доступно для одиночного файла/ROM.");
+                return;
+            }
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(patch_p) = rfd::FileDialog::new()
+                    .add_filter("ROM Patches", &["bps", "ips", "ups"])
+                    .pick_file()
+                {
+                    let ext = patch_p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                    let (Ok(orig_b), Ok(pat_b)) = (std::fs::read(&orig_p), std::fs::read(&patch_p)) else {
+                        ctrl_c.send_toast("error", "Не удалось прочитать исходник или файл патча.");
+                        return;
+                    };
+                    let res = match ext.as_str() {
+                        "ips" => re_workbench::apply_ips_patch(&orig_b, &pat_b),
+                        "ups" => re_workbench::apply_ups_patch(&orig_b, &pat_b),
+                        _ => re_workbench::apply_bps_patch(&orig_b, &pat_b),
+                    };
+                    match res {
+                        Ok(out_b) => {
+                            let orig_ext = orig_p.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+                            let out_dir = pdir.join("patched_imports");
+                            let _ = std::fs::create_dir_all(&out_dir);
+                            let dst = out_dir.join(format!("{title}_PATCHED.{orig_ext}"));
+                            if std::fs::write(&dst, &out_b).is_ok() {
+                                ctrl_c.send_toast("success", &format!("Патч .{ext} применен в копию: {}", dst.file_name().unwrap_or_default().to_string_lossy()));
+                                ctrl_c.start_studio_open(dst, None, None);
+                            } else {
+                                ctrl_c.send_toast("error", "Ошибка записи пропатченного файла.");
+                            }
+                        }
+                        Err(e) => ctrl_c.send_toast("error", &e),
+                    }
+                }
+            });
+        }
+        "studio_re_hex_diff" => {
+            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+                let bp = s.persisted.last_build.as_ref()?.output_path.clone();
+                if bp.is_empty() { return None; }
+                Some((PathBuf::from(&s.persisted.source_path), PathBuf::from(bp)))
+            });
+            let Some((orig_p, built_p)) = ctx_opt else {
+                ctrl.send_toast("warn", "Сначала соберите копию кнопкой 'Вшить в копию'.");
+                return;
+            };
+            let proxy = ctrl.proxy.clone();
+            let ctrl_c = ctrl.clone();
+            ctrl.rt.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || re_workbench::compute_hex_or_archive_diff(&orig_p, &built_p, 120)).await;
+                match res {
+                    Ok(Ok(rep)) => {
+                        let js = serde_json::to_string(&rep).unwrap_or_else(|_| "null".to_string());
+                        let _ = proxy.send_event(UserEvent::EvalJs(format!("window.__stormReHexDiffResult && window.__stormReHexDiffResult({js});")));
+                    }
+                    Ok(Err(e)) => ctrl_c.send_toast("error", &e),
+                    Err(e) => ctrl_c.send_toast("error", &e.to_string()),
+                }
+            });
+        }
+        "studio_tm_suggest" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let text = msg.payload.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let proxy = ctrl.proxy.clone();
+            ctrl.rt.spawn(async move {
+                let hits = tokio::task::spawn_blocking(move || {
+                    cat_engine::TranslationMemory::load().suggest(&text, 60, 5)
+                }).await.unwrap_or_default();
+                let payload = json!({ "id": id, "suggestions": hits });
+                let _ = proxy.send_event(UserEvent::EvalJs(format!("window.__stormTmSuggestResult && window.__stormTmSuggestResult({payload});")));
+            });
+        }
+        "studio_tm_concordance" => {
+            let query = msg.payload.get("query").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let proxy = ctrl.proxy.clone();
+            ctrl.rt.spawn(async move {
+                let entries = tokio::task::spawn_blocking(move || {
+                    cat_engine::TranslationMemory::load().concordance(&query, 60)
+                }).await.unwrap_or_default();
+                let js = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string());
+                let _ = proxy.send_event(UserEvent::EvalJs(format!("window.__stormTmConcordanceResult && window.__stormTmConcordanceResult({js});")));
+            });
+        }
+        "studio_tm_pretranslate" => {
+            let min_pct = msg.payload.get("min_pct").and_then(|x| x.as_u64()).unwrap_or(100) as u8;
+            let applied = {
+                let tm = cat_engine::TranslationMemory::load();
+                let mut st = ctrl.state.lock().unwrap();
+                if let Some(ref mut studio) = st.studio {
+                    let updates: Vec<(String, String)> = studio.texts.iter()
+                        .filter(|t| t.translation.trim().is_empty())
+                        .filter_map(|t| {
+                            tm.suggest(&t.original, min_pct, 1)
+                                .into_iter()
+                                .next()
+                                .map(|s| (t.id.clone(), s.target))
+                        })
+                        .collect();
+                    studio.apply_translations_batch(&updates)
+                } else { 0 }
+            };
+            ctrl.push_state();
+            ctrl.send_toast("success", &format!("TM предперевод (>={min_pct}%): заполнено {applied} строк"));
+        }
+        "studio_tm_import_tmx" => {
+            let title = ctrl.state.lock().unwrap().studio.as_ref().map(|s| s.title.clone()).unwrap_or_else(|| "TMX".to_string());
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(fp) = rfd::FileDialog::new().add_filter("TMX", &["tmx", "xml"]).pick_file() {
+                    if let Ok(xml) = storage::read_text_bom_safe(&fp) {
+                        let mut tm = cat_engine::TranslationMemory::load();
+                        let added = tm.import_tmx(&xml, &title);
+                        let _ = tm.save();
+                        let tot = tm.entries.len();
+                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap().studio {
+                            s.tm_total_entries = tot;
+                        }
+                        ctrl_c.push_state();
+                        ctrl_c.send_toast("success", &format!("Импортировано TMX: {added} пар (всего в TM: {tot})"));
+                    }
+                }
+            });
+        }
+        "studio_tm_export_tmx" => {
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(dest) = rfd::FileDialog::new().set_file_name("storm_memory.tmx").add_filter("TMX 1.4", &["tmx"]).save_file() {
+                    let tm = cat_engine::TranslationMemory::load();
+                    match std::fs::write(&dest, tm.export_tmx().as_bytes()) {
+                        Ok(()) => ctrl_c.send_toast("success", &format!("TMX сохранен ({} записей)", tm.entries.len())),
+                        Err(e) => ctrl_c.send_toast("error", &e.to_string()),
+                    }
+                }
+            });
+        }
+        "studio_tm_clear" => {
+            let mut tm = cat_engine::TranslationMemory::load();
+            tm.entries.clear();
+            let _ = tm.save();
+            if let Some(ref mut s) = ctrl.state.lock().unwrap().studio {
+                s.tm_total_entries = 0;
+            }
+            ctrl.push_state();
+            ctrl.send_toast("info", "Память переводов (TM) очищена");
+        }
+        "studio_glossary_upsert" => {
+            if let Ok(term) = serde_json::from_value::<crate::models::GlossaryTerm>(msg.payload) {
+                if let Some(ref mut s) = ctrl.state.lock().unwrap().studio {
+                    s.upsert_glossary_term(term);
+                }
+                ctrl.push_state();
+                ctrl.send_toast("success", "Термин сохранен в глоссарий");
+            }
+        }
+        "studio_glossary_delete" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            if !id.is_empty() {
+                if let Some(ref mut s) = ctrl.state.lock().unwrap().studio {
+                    s.delete_glossary_term(id);
+                }
+                ctrl.push_state();
+            }
+        }
+        "studio_glossary_import" => {
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(fp) = rfd::FileDialog::new().add_filter("Glossary (JSON/CSV/TBX)", &["json", "csv", "tbx", "xml"]).pick_file() {
+                    if let Ok(txt) = storage::read_text_bom_safe(&fp) {
+                        let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                        let terms = match ext.as_str() {
+                            "tbx" | "xml" => cat_engine::import_glossary_tbx(&txt),
+                            "csv" => cat_engine::import_glossary_csv(&txt),
+                            _ => cat_engine::import_glossary_json(&txt),
+                        };
+                        let cnt = terms.len();
+                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap().studio {
+                            for t in terms { s.upsert_glossary_term(t); }
+                        }
+                        ctrl_c.push_state();
+                        ctrl_c.send_toast("success", &format!("Импортировано терминов: {cnt}"));
+                    }
+                }
+            });
+        }
+        "studio_glossary_export" => {
+            let fmt = msg.payload.get("format").and_then(|x| x.as_str()).unwrap_or("tbx").to_ascii_lowercase();
+            let data_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (s.title.clone(), s.glossary.clone()));
+            if let Some((title, terms)) = data_opt {
+                let ctrl_c = ctrl.clone();
+                std::thread::spawn(move || {
+                    if let Some(dest) = rfd::FileDialog::new().set_file_name(&format!("{title}_glossary.{fmt}")).add_filter(&fmt.to_ascii_uppercase(), &[fmt.as_str()]).save_file() {
+                        let body = match fmt.as_str() {
+                            "csv" => cat_engine::export_glossary_csv(&terms),
+                            "json" => serde_json::to_string_pretty(&terms).unwrap_or_default(),
+                            _ => cat_engine::export_glossary_tbx(&terms),
+                        };
+                        match std::fs::write(&dest, body.as_bytes()) {
+                            Ok(()) => ctrl_c.send_toast("success", &format!("Глоссарий .{fmt} сохранен ({})", terms.len())),
+                            Err(e) => ctrl_c.send_toast("error", &e.to_string()),
+                        }
+                    }
+                });
+            }
+        }
+        "studio_set_review_state" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let state_s = msg.payload.get("state").and_then(|x| x.as_str()).unwrap_or("");
+            let mut tm_record_opt = None;
+            {
+                let mut st = ctrl.state.lock().unwrap();
+                let sl = st.settings.translator_source_lang.clone();
+                let tl = st.settings.translator_target_lang.clone();
+                if let Some(ref mut studio) = st.studio {
+                    studio.set_review_state(id, state_s);
+                    if state_s == "approved" {
+                        if let Some(e) = studio.texts.iter().find(|t| t.id == id) {
+                            if !e.translation.trim().is_empty() {
+                                tm_record_opt = Some((e.original.clone(), e.translation.clone(), sl, tl, studio.title.clone(), e.context.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((src, tgt, sl, tl, title, ctx)) = tm_record_opt {
+                let mut tm = cat_engine::TranslationMemory::load();
+                tm.record(&src, &tgt, &sl, &tl, &title, &ctx);
+                let _ = tm.save();
+                if let Some(ref mut s) = ctrl.state.lock().unwrap().studio {
+                    s.tm_total_entries = tm.entries.len();
+                }
+            }
+            ctrl.push_state();
+        }
+        "studio_batch_replace_adv" => {
+            let find = msg.payload.get("find").and_then(|x| x.as_str()).unwrap_or("");
+            let repl = msg.payload.get("replace").and_then(|x| x.as_str()).unwrap_or("");
+            let use_re = msg.payload.get("use_regex").and_then(|x| x.as_bool()).unwrap_or(false);
+            let case_s = msg.payload.get("case_sensitive").and_then(|x| x.as_bool()).unwrap_or(false);
+            let whole = msg.payload.get("whole_word").and_then(|x| x.as_bool()).unwrap_or(false);
+            let scope = msg.payload.get("scope").and_then(|x| x.as_str()).unwrap_or("both");
+            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.batch_replace_advanced(find, repl, use_re, case_s, whole, scope));
+            match res {
+                Some(Ok(n)) => { ctrl.push_state(); ctrl.send_toast("info", &format!("Заменено строк: {n}")); }
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "studio_preview_replace" => {
+            let find = msg.payload.get("find").and_then(|x| x.as_str()).unwrap_or("");
+            let use_re = msg.payload.get("use_regex").and_then(|x| x.as_bool()).unwrap_or(false);
+            let case_s = msg.payload.get("case_sensitive").and_then(|x| x.as_bool()).unwrap_or(false);
+            let whole = msg.payload.get("whole_word").and_then(|x| x.as_bool()).unwrap_or(false);
+            let scope = msg.payload.get("scope").and_then(|x| x.as_str()).unwrap_or("both");
+            let payload = match ctrl.state.lock().unwrap().studio.as_ref().map(|s| s.preview_replace_count(find, use_re, case_s, whole, scope)) {
+                Some(Ok(n)) => json!({ "ok": true, "count": n }),
+                Some(Err(e)) => json!({ "ok": false, "error": e }),
+                None => json!({ "ok": true, "count": 0 }),
+            };
+            let _ = ctrl.proxy.send_event(UserEvent::EvalJs(format!("window.__stormReplacePreviewCount && window.__stormReplacePreviewCount({payload});")));
+        }
+        "studio_pseudo_localize" => {
+            let scope = msg.payload.get("scope").and_then(|x| x.as_str()).unwrap_or("untranslated");
+            let n = ctrl.state.lock().unwrap().studio.as_mut().map(|s| {
+                let ids: Vec<String> = match scope {
+                    "all" => Vec::new(),
+                    _ => s.texts.iter().filter(|t| t.translation.trim().is_empty()).map(|t| t.id.clone()).collect(),
+                };
+                s.apply_pseudo_localization(&ids)
+            }).unwrap_or(0);
+            ctrl.push_state();
+            ctrl.send_toast("success", &format!("Псевдолокализация применена к {n} строкам (Ctrl+Z для отмены)"));
+        }
+        "studio_translate_subtitles" => {
+            let mid = msg.payload.get("media_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let ctx = {
+                let st = ctrl.state.lock().unwrap();
+                st.studio.as_ref().and_then(|s| {
+                    let m = s.media.iter().find(|x| x.id == mid)?;
+                    let g: Vec<(String, String)> = s.glossary.iter().map(|t| (t.source.clone(), if t.do_not_translate { t.source.clone() } else { t.target.clone() })).collect();
+                    Some((st.settings.clone(), PathBuf::from(&s.persisted.source_path), m.cues.clone(), g))
+                })
+            };
+            let Some((settings, src_p, cues, extra_g)) = ctx else { return };
+            ctrl.send_toast("info", "Перевод субтитров...");
+            let ctrl_c = ctrl.clone();
+            ctrl.rt.spawn(async move {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let res = tokio::task::spawn_blocking(move || {
+                    let tm = cat_engine::TranslationMemory::load();
+                    translator::translate_subtitle_cues(&settings, &src_p, &cues, &extra_g, Some(&tm), &cancel)
+                }).await;
+                if let Ok((new_cues, app, eng, err)) = res {
+                    if app > 0 {
+                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap().studio {
+                            s.set_subtitles(&mid, new_cues);
+                        }
+                        ctrl_c.push_state();
+                        ctrl_c.send_toast("success", &format!("Субтитры переведены ({app} строк) через {eng}"));
+                    } else if let Some(e) = err {
+                        ctrl_c.send_toast("error", &e);
+                    }
+                }
+            });
         }
         "studio_export_romhack_spec" => {
             let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
@@ -1551,7 +1866,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 .unwrap_or_default();
             let src_ov = msg.payload.get("source_lang").and_then(|x| x.as_str()).map(|s| s.to_string());
             let tgt_ov = msg.payload.get("target_lang").and_then(|x| x.as_str()).map(|s| s.to_string());
-            let (settings, src_path, items) = {
+            let (settings, src_path, proj_title, extra_glossary, items) = {
                 let mut st = ctrl.state.lock().unwrap();
                 if let Some(prev) = st.translate_cancel.take() {
                     prev.store(true, Ordering::Relaxed);
@@ -1566,7 +1881,8 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     req_ids
                 };
                 let items = translator::build_request_items(&studio.texts, &ids_eff);
-                (st.settings.clone(), PathBuf::from(&studio.persisted.source_path), items)
+                let g: Vec<(String, String)> = studio.glossary.iter().map(|t| (t.source.clone(), if t.do_not_translate { t.source.clone() } else { t.target.clone() })).collect();
+                (st.settings.clone(), PathBuf::from(&studio.persisted.source_path), studio.title.clone(), g, items)
             };
             if items.is_empty() {
                 ctrl.send_toast("info", "Нет строк для перевода");
@@ -1579,13 +1895,19 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 let proxy_p = ctrl_c.proxy.clone();
                 let total = items.len();
                 let cancel_w = Arc::clone(&cancel);
+                let src_for_tm = src_ov.clone().unwrap_or_else(|| settings.translator_source_lang.clone());
+                let tgt_for_tm = tgt_ov.clone().unwrap_or_else(|| settings.translator_target_lang.clone());
+                let items_orig_map: HashMap<String, (String, String)> = items.iter().map(|i| (i.id.clone(), (i.original.clone(), i.context.clone()))).collect();
                 let res = tokio::task::spawn_blocking(move || {
+                    let tm = cat_engine::TranslationMemory::load();
                     translator::translate_batch(
                         &settings,
                         &src_path,
                         &items,
                         src_ov.as_deref(),
                         tgt_ov.as_deref(),
+                        &extra_glossary,
+                        Some(&tm),
                         &cancel_w,
                         |done, tot, eng| {
                             let ev = json!({ "running": true, "done": done, "total": tot, "engine": eng });
@@ -1602,13 +1924,26 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 let _ = ctrl_c.proxy.send_event(UserEvent::EvalJs(format!("window.__stormTranslateProgress && window.__stormTranslateProgress({done_ev});")));
                 match res {
                     Ok(batch) => {
+                        let tm_pairs: Vec<(String, String, String)> = batch.updates.iter().filter_map(|(id, tr)| {
+                            let (orig, ctx) = items_orig_map.get(id)?;
+                            Some((orig.clone(), tr.clone(), ctx.clone()))
+                        }).collect();
+                        let new_tm_tot = if !tm_pairs.is_empty() {
+                            let mut tm = cat_engine::TranslationMemory::load();
+                            tm.record_batch(&tm_pairs, &src_for_tm, &tgt_for_tm, &proj_title);
+                            let _ = tm.save();
+                            Some(tm.entries.len())
+                        } else { None };
                         let applied = ctrl_c
                             .state
                             .lock()
                             .unwrap()
                             .studio
                             .as_mut()
-                            .map(|s| s.apply_translations_batch(&batch.updates))
+                            .map(|s| {
+                                if let Some(tot) = new_tm_tot { s.tm_total_entries = tot; }
+                                s.apply_translations_batch(&batch.updates)
+                            })
                             .unwrap_or(0);
                         ctrl_c.push_state();
                         if applied > 0 {
@@ -1648,30 +1983,35 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             });
         }
         "studio_export_texts" => {
-            let texts_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (s.title.clone(), s.texts.clone()));
-            if let Some((title, texts)) = texts_opt {
+            let req_fmt = msg.payload.get("format").and_then(|x| x.as_str()).unwrap_or("").to_ascii_lowercase();
+            let texts_opt = {
+                let st = ctrl.state.lock().unwrap();
+                st.studio.as_ref().map(|s| (s.title.clone(), s.texts.clone(), st.settings.translator_source_lang.clone(), st.settings.translator_target_lang.clone()))
+            };
+            if let Some((title, texts, sl, tl)) = texts_opt {
                 let ctrl_c = ctrl.clone();
                 std::thread::spawn(move || {
-                    if let Some(dest) = rfd::FileDialog::new()
-                        .set_file_name(&format!("{title}_texts.json"))
+                    let def_ext = if req_fmt.is_empty() { "json" } else { req_fmt.as_str() };
+                    let mut dlg = rfd::FileDialog::new().set_file_name(&format!("{title}_texts.{def_ext}"));
+                    dlg = dlg
                         .add_filter("JSON", &["json"])
-                        .add_filter("CSV", &["csv"])
-                        .save_file()
-                    {
-                        let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("json").to_ascii_lowercase();
-                        let res = if ext == "csv" {
-                            let mut csv = String::from("id,location,original,translation\n");
-                            for t in texts {
-                                csv.push_str(&format!("\"{}\",\"{}\",\"{}\",\"{}\"\n",
-                                    t.id, t.location.replace('"', "\"\""),
-                                    t.original.replace('"', "\"\""), t.translation.replace('"', "\"\"")));
-                            }
-                            std::fs::write(&dest, csv.as_bytes())
-                        } else {
-                            std::fs::write(&dest, serde_json::to_vec_pretty(&texts).unwrap_or_default())
+                        .add_filter("CSV (Excel)", &["csv"])
+                        .add_filter("Gettext PO", &["po"])
+                        .add_filter("XLIFF 1.2", &["xliff", "xlf"])
+                        .add_filter("TMX 1.4", &["tmx"])
+                        .add_filter("Atlas Script TXT", &["txt"]);
+                    if let Some(dest) = dlg.save_file() {
+                        let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or(def_ext).to_ascii_lowercase();
+                        let res = match ext.as_str() {
+                            "csv" => std::fs::write(&dest, cat_engine::export_texts_csv(&texts).as_bytes()),
+                            "po" | "pot" => std::fs::write(&dest, cat_engine::export_texts_po(&texts, &title).as_bytes()),
+                            "xliff" | "xlf" => std::fs::write(&dest, cat_engine::export_texts_xliff(&texts, &title, &sl, &tl).as_bytes()),
+                            "tmx" => std::fs::write(&dest, cat_engine::export_texts_tmx(&texts, &sl, &tl, &title).as_bytes()),
+                            "txt" => std::fs::write(&dest, cat_engine::export_texts_atlas_txt(&texts, &title).as_bytes()),
+                            _ => std::fs::write(&dest, serde_json::to_vec_pretty(&texts).unwrap_or_default()),
                         };
                         match res {
-                            Ok(()) => ctrl_c.send_toast("success", "Тексты экспортированы"),
+                            Ok(()) => ctrl_c.send_toast("success", &format!("Тексты экспортированы (.{ext})")),
                             Err(e) => ctrl_c.send_toast("error", &e.to_string()),
                         }
                     }
@@ -1681,20 +2021,33 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "studio_import_texts" => {
             let ctrl_c = ctrl.clone();
             std::thread::spawn(move || {
-                if let Some(fp) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                if let Some(fp) = rfd::FileDialog::new()
+                    .add_filter("Localization (JSON/CSV/PO/XLIFF/TMX/TXT)", &["json", "csv", "po", "pot", "xliff", "xlf", "tmx", "txt"])
+                    .pick_file()
+                {
                     if let Ok(txt) = storage::read_text_bom_safe(&fp) {
-                        if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&txt) {
-                            let mut count = 0usize;
-                            if let Some(ref mut studio) = ctrl_c.state.lock().unwrap().studio {
-                                for it in arr {
-                                    if let (Some(id), Some(tr)) = (it.get("id").and_then(|x| x.as_str()), it.get("translation").and_then(|x| x.as_str())) {
-                                        if !tr.is_empty() { studio.edit_text(id, tr.to_string()); count += 1; }
-                                    }
+                        let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                        let count = if let Some(ref mut studio) = ctrl_c.state.lock().unwrap().studio {
+                            let pairs: Vec<(String, String)> = match ext.as_str() {
+                                "csv" => cat_engine::import_texts_csv(&txt, &studio.texts),
+                                "po" | "pot" => cat_engine::import_texts_po(&txt, &studio.texts),
+                                "xliff" | "xlf" => cat_engine::import_texts_xliff(&txt, &studio.texts),
+                                "txt" => cat_engine::import_texts_atlas_txt(&txt, &studio.texts),
+                                "tmx" => {
+                                    let mut tm = cat_engine::TranslationMemory::default();
+                                    tm.import_tmx(&txt, &studio.title);
+                                    studio.texts.iter().filter_map(|t| tm.exact_match(&t.original).map(|tr| (t.id.clone(), tr))).collect()
                                 }
-                            }
-                            ctrl_c.push_state();
-                            ctrl_c.send_toast("success", &format!("Импортировано переводов: {count}"));
-                        }
+                                _ => serde_json::from_str::<Vec<Value>>(&txt).unwrap_or_default().into_iter().filter_map(|it| {
+                                    let id = it.get("id").and_then(|x| x.as_str())?;
+                                    let tr = it.get("translation").and_then(|x| x.as_str())?;
+                                    if tr.trim().is_empty() { None } else { Some((id.to_string(), tr.to_string())) }
+                                }).collect(),
+                            };
+                            studio.apply_translations_batch(&pairs)
+                        } else { 0 };
+                        ctrl_c.push_state();
+                        ctrl_c.send_toast("success", &format!("Импортировано переводов (.{ext}): {count}"));
                     }
                 }
             });

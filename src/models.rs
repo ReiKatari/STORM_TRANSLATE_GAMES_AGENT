@@ -31,6 +31,10 @@ pub struct AppSettings {
     pub translator_target_lang: String,
     pub translator_use_glossary: bool,
     pub translator_respect_bytes: bool,
+    #[serde(default)]
+    pub translator_custom_prompt: String,
+    #[serde(default = "default_true")]
+    pub translator_use_tm: bool,
 }
 
 impl Default for AppSettings {
@@ -60,6 +64,8 @@ impl Default for AppSettings {
             translator_target_lang: "ru".to_string(),
             translator_use_glossary: true,
             translator_respect_bytes: true,
+            translator_custom_prompt: String::new(),
+            translator_use_tm: true,
         }
     }
 }
@@ -589,6 +595,8 @@ pub struct StudioTextEntry {
     pub pointer_be: bool,
     #[serde(default)]
     pub container_path: Option<String>,
+    #[serde(default)]
+    pub review_state: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -723,6 +731,84 @@ pub struct StudioBuildResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TmEntry {
+    pub source: String,
+    pub target: String,
+    pub source_lang: String,
+    pub target_lang: String,
+    pub project_title: String,
+    pub context: String,
+    pub updated_at: String,
+    pub usage_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TmSuggestion {
+    pub source: String,
+    pub target: String,
+    pub score_pct: u8,
+    pub project_title: String,
+    pub context: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlossaryTerm {
+    pub id: String,
+    pub source: String,
+    pub target: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub do_not_translate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HexDiffHunk {
+    pub offset: u64,
+    pub length: usize,
+    pub orig_hex: String,
+    pub patched_hex: String,
+    pub orig_ascii: String,
+    pub patched_ascii: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveDiffEntry {
+    pub path: String,
+    pub status: String,
+    pub orig_size: u64,
+    pub new_size: u64,
+    pub orig_crc: u32,
+    pub new_crc: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HexDiffReport {
+    pub is_archive: bool,
+    pub orig_size: u64,
+    pub patched_size: u64,
+    pub orig_crc32: u32,
+    pub patched_crc32: u32,
+    pub changed_bytes: usize,
+    pub hunks: Vec<HexDiffHunk>,
+    pub archive_changes: Vec<ArchiveDiffEntry>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CatQaSummary {
+    pub inconsistent_groups: usize,
+    pub glossary_violations: usize,
+    pub number_mismatches: usize,
+    pub bracket_mismatches: usize,
+    pub space_issues: usize,
+    pub approved_count: usize,
+    pub review_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioStats {
     pub total_texts: usize,
     pub translated_texts: usize,
@@ -731,6 +817,12 @@ pub struct StudioStats {
     pub total_media: usize,
     pub region_count: usize,
     pub bugs_count: usize,
+    #[serde(default)]
+    pub approved_texts: usize,
+    #[serde(default)]
+    pub review_texts: usize,
+    #[serde(default)]
+    pub inconsistent_texts: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -861,6 +953,12 @@ pub struct StudioProjectView {
     pub stats: StudioStats,
     #[serde(default)]
     pub dossier: Option<GameTechnicalDossier>,
+    #[serde(default)]
+    pub glossary: Vec<GlossaryTerm>,
+    #[serde(default)]
+    pub tm_total_entries: usize,
+    #[serde(default)]
+    pub cat_qa: Option<CatQaSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

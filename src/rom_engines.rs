@@ -1353,6 +1353,7 @@ fn push_bin_entry(
         pointer_base: None,
         pointer_be: false,
         container_path: None,
+        review_state: String::new(),
     });
 }
 

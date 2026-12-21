@@ -1,6 +1,6 @@
 [package]
 name = "storm_translate_games_agent"
-version = "2.4.0"
+version = "2.5.0"
 edition = "2021"
 description = "STORM TRANSLATE GAMES AGENT - Game localization QA and visual defect inspector"
 

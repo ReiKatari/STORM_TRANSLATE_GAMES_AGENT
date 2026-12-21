@@ -1841,6 +1841,7 @@ fn push_text(
         pointer_base: None,
         pointer_be: false,
         container_path: None,
+        review_state: String::new(),
     });
 }
 
@@ -2226,6 +2227,7 @@ print(json.dumps(res, ensure_ascii=False))
                 pointer_base: None,
                 pointer_be: false,
                 container_path: None,
+                review_state: String::new(),
             });
         }
     }
@@ -2793,7 +2795,817 @@ fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Non-destructively patches a COPY of the original game file/folder and never touches the original.
+/// Streaming SHA-256 over 64 KB chunks so multi-GB eXoDOS archives never load into RAM.
+pub fn compute_file_sha256_streaming(path: &Path) -> String {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return String::new();
+    };
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 65536];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(_) => break,
+        }
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn wrap_text_to_width(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return text.lines().map(|l| l.to_string()).collect();
+    }
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let trimmed = para.trim();
+        if trimmed.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut line = String::new();
+        for word in trimmed.split_whitespace() {
+            let wlen = word.chars().count();
+            if line.is_empty() {
+                line.push_str(word);
+            } else if line.chars().count() + 1 + wlen <= width {
+                line.push(' ');
+                line.push_str(word);
+            } else {
+                out.push(line);
+                line = word.to_string();
+            }
+        }
+        if !line.is_empty() {
+            out.push(line);
+        }
+    }
+    out
+}
+
+fn parse_line_range(loc: &str) -> Option<(usize, usize)> {
+    let rest = loc.strip_prefix('L')?;
+    if let Some((a, b)) = rest.split_once("-L") {
+        let s = a.parse::<usize>().ok()?;
+        let e = b.parse::<usize>().ok()?;
+        if s >= 1 && e >= s {
+            return Some((s, e));
+        }
+    } else {
+        let core = rest.split(':').next().unwrap_or(rest);
+        let n = core.parse::<usize>().ok()?;
+        if n >= 1 {
+            return Some((n, n));
+        }
+    }
+    None
+}
+
+fn decode_structured_bytes(raw: &[u8]) -> (String, &'static str, &'static str) {
+    let eol = if raw.windows(2).any(|w| w == b"\r\n") { "\r\n" } else { "\n" };
+    if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return (String::from_utf8_lossy(&raw[3..]).into_owned(), "UTF-8-BOM", eol);
+    }
+    if raw.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = raw[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return (String::from_utf16_lossy(&units), "UTF-16LE", eol);
+    }
+    if let Ok(s) = std::str::from_utf8(raw) {
+        return (s.to_string(), "UTF-8", eol);
+    }
+    let (enc_name, s) = re_workbench::decode_dos_cyr_auto(raw);
+    let label = if enc_name.to_ascii_uppercase().contains("1251") { "CP1251" } else { "CP866" };
+    (s, label, eol)
+}
+
+fn encode_structured_bytes(text: &str, orig_enc: &str, platform: &str, eol: &str) -> Vec<u8> {
+    let normalized = text.replace("\r\n", "\n").replace('\n', eol);
+    let has_cyr = normalized.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    let is_dos = platform.to_ascii_uppercase().contains("DOS");
+    match orig_enc {
+        "UTF-8-BOM" => {
+            let mut v = vec![0xEF, 0xBB, 0xBF];
+            v.extend_from_slice(normalized.as_bytes());
+            v
+        }
+        "UTF-16LE" => {
+            let mut v = vec![0xFF, 0xFE];
+            for u in normalized.encode_utf16() {
+                v.extend_from_slice(&u.to_le_bytes());
+            }
+            v
+        }
+        "CP866" => re_workbench::encode_cp866_ext(&normalized),
+        "CP1251" => re_workbench::encode_with_encoding_rs(&normalized, "CP1251"),
+        _ => {
+            if is_dos && has_cyr {
+                re_workbench::encode_cp866_ext(&normalized)
+            } else {
+                normalized.into_bytes()
+            }
+        }
+    }
+}
+
+fn patch_structured_text_bytes(
+    ext: &str,
+    platform: &str,
+    orig_bytes: &[u8],
+    file_texts: &[&StudioTextEntry],
+    text_overrides: &BTreeMap<String, String>,
+) -> (Vec<u8>, usize) {
+    let (orig_str, orig_enc, eol) = decode_structured_bytes(orig_bytes);
+    let mut patched = 0usize;
+    let out_str = match ext {
+        "txt" | "doc" | "msg" | "hlp" | "eng" | "rus" | "ger" | "fre" => {
+            let mut lines: Vec<String> = orig_str.replace("\r\n", "\n").split('\n').map(|s| s.to_string()).collect();
+            let mut range_edits: Vec<(usize, usize, String)> = Vec::new();
+            for e in file_texts {
+                let Some(tr) = text_overrides.get(&e.id) else { continue };
+                if tr.trim().is_empty() { continue; }
+                if let Some((s, en)) = parse_line_range(&e.location) {
+                    range_edits.push((s, en, tr.clone()));
+                }
+            }
+            range_edits.sort_by(|a, b| b.0.cmp(&a.0));
+            for (s, en, tr) in range_edits {
+                let si = s.saturating_sub(1);
+                let ei = en.min(lines.len());
+                if si < lines.len() && si < ei {
+                    let orig_span = &lines[si..ei];
+                    let wrap_w = if orig_span.len() > 1 {
+                        orig_span.iter().map(|l| l.chars().count()).max().unwrap_or(72).clamp(40, 80)
+                    } else {
+                        0
+                    };
+                    let new_lines = if wrap_w > 0 && !tr.contains('\n') {
+                        wrap_text_to_width(&tr, wrap_w)
+                    } else {
+                        tr.replace("\r\n", "\n").split('\n').map(|l| l.to_string()).collect()
+                    };
+                    lines.splice(si..ei, new_lines);
+                    patched += 1;
+                }
+            }
+            lines.join("\n")
+        }
+        "json" => {
+            let mut cur = orig_str.clone();
+            for e in file_texts {
+                let Some(tr) = text_overrides.get(&e.id) else { continue };
+                if tr.trim().is_empty() || e.original.is_empty() { continue; }
+                let esc_orig = serde_json::to_string(&e.original).unwrap_or_default();
+                let esc_tr = serde_json::to_string(tr).unwrap_or_default();
+                if cur.contains(&esc_orig) {
+                    cur = cur.replacen(&esc_orig, &esc_tr, 1);
+                    patched += 1;
+                }
+            }
+            cur
+        }
+        "xml" => {
+            let mut cur = orig_str.clone();
+            for e in file_texts {
+                let Some(tr) = text_overrides.get(&e.id) else { continue };
+                if tr.trim().is_empty() { continue; }
+                let pat = format!(r#"(?s)(<string\s+[^>]*name="{}"[^>]*>)(.*?)(</string>)"#, regex::escape(&e.location));
+                if let Ok(re) = Regex::new(&pat) {
+                    let esc = crate::cat_engine::xml_escape(tr);
+                    let next = re.replace(&cur, format!("${{1}}{esc}${{3}}")).into_owned();
+                    if next != cur {
+                        cur = next;
+                        patched += 1;
+                    }
+                }
+            }
+            cur
+        }
+        "ini" | "cfg" | "yaml" | "yml" => {
+            let mut lines: Vec<String> = orig_str.replace("\r\n", "\n").split('\n').map(|s| s.to_string()).collect();
+            for e in file_texts {
+                let Some(tr) = text_overrides.get(&e.id) else { continue };
+                if tr.trim().is_empty() { continue; }
+                for line in &mut lines {
+                    let trimmed = line.trim();
+                    if let Some((k, _)) = trimmed.split_once('=') {
+                        if k.trim() == e.location {
+                            *line = format!("{}={}", k.trim(), tr.replace(['\r', '\n'], " "));
+                            patched += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            lines.join("\n")
+        }
+        "po" | "pot" => {
+            let mut cur = orig_str.clone();
+            for e in file_texts {
+                let Some(tr) = text_overrides.get(&e.id) else { continue };
+                if tr.trim().is_empty() { continue; }
+                let mid = format!("msgid \"{}\"", e.original.replace('"', "\\\"").replace('\n', "\\n"));
+                if let Some(pos) = cur.find(&mid) {
+                    let after = &cur[pos + mid.len()..];
+                    if let Some(ms) = after.find("msgstr \"") {
+                        let start = pos + mid.len() + ms + 8;
+                        if let Some(end_rel) = cur[start..].find('"') {
+                            let tr_esc = tr.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                            cur.replace_range(start..start + end_rel, &tr_esc);
+                            patched += 1;
+                        }
+                    }
+                }
+            }
+            cur
+        }
+        "csv" | "tsv" => {
+            let delim = if ext == "tsv" { '\t' } else { ',' };
+            let mut lines: Vec<String> = orig_str.replace("\r\n", "\n").split('\n').map(|s| s.to_string()).collect();
+            for e in file_texts {
+                let Some(tr) = text_overrides.get(&e.id) else { continue };
+                if tr.trim().is_empty() { continue; }
+                if let Some(rn) = e.location.strip_prefix("row:").and_then(|x| x.parse::<usize>().ok()) {
+                    if rn >= 1 && rn <= lines.len() {
+                        let mut cols: Vec<String> = lines[rn - 1].split(delim).map(|s| s.to_string()).collect();
+                        if cols.len() >= 2 {
+                            let quoted = if delim == ',' { format!("\"{}\"", tr.replace('"', "\"\"")) } else { tr.clone() };
+                            cols[1] = quoted;
+                            lines[rn - 1] = cols.join(&delim.to_string());
+                            patched += 1;
+                        }
+                    }
+                }
+            }
+            lines.join("\n")
+        }
+        "rpy" | "ks" => {
+            let mut lines: Vec<String> = orig_str.replace("\r\n", "\n").split('\n').map(|s| s.to_string()).collect();
+            for e in file_texts {
+                let Some(tr) = text_overrides.get(&e.id) else { continue };
+                if tr.trim().is_empty() { continue; }
+                if let Some((s, _)) = parse_line_range(&e.location) {
+                    if s >= 1 && s <= lines.len() {
+                        if ext == "rpy" {
+                            let esc_old = e.original.replace('"', "\\\"").replace('\n', "\\n");
+                            let esc_new = tr.replace('"', "\\\"").replace('\n', "\\n");
+                            if lines[s - 1].contains(&esc_old) {
+                                lines[s - 1] = lines[s - 1].replacen(&esc_old, &esc_new, 1);
+                                patched += 1;
+                            }
+                        } else {
+                            lines[s - 1] = tr.clone();
+                            patched += 1;
+                        }
+                    }
+                }
+            }
+            lines.join("\n")
+        }
+        _ => orig_str,
+    };
+    if patched == 0 {
+        return (orig_bytes.to_vec(), 0);
+    }
+    (encode_structured_bytes(&out_str, orig_enc, platform, eol), patched)
+}
+
+fn patch_standalone_image_bytes(ext: &str, orig_bytes: &[u8], edited_png_path: &Path) -> Option<Vec<u8>> {
+    let img = image::open(edited_png_path).ok()?;
+    let rgba = img.to_rgba8();
+    match ext {
+        "lbm" | "bbm" => re_workbench::encode_rgba_to_iff_pbm(orig_bytes, &rgba),
+        "pcx" => re_workbench::encode_rgba_to_pcx(orig_bytes, &rgba),
+        "png" | "bmp" | "jpg" | "jpeg" => {
+            let fmt = match ext {
+                "bmp" => image::ImageFormat::Bmp,
+                "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+                _ => image::ImageFormat::Png,
+            };
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut cursor, fmt).ok()?;
+            Some(cursor.into_inner())
+        }
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_single_file_bytes(
+    rel_name: &str,
+    platform: &str,
+    orig_bytes: &[u8],
+    file_texts: &[&StudioTextEntry],
+    text_overrides: &BTreeMap<String, String>,
+    file_textures: &[&StudioTextureEntry],
+    texture_overrides: &BTreeMap<String, String>,
+    region_patches: &[RegionProtectionFinding],
+    bugfixes: &[OriginalBugFinding],
+    tbl: Option<&TblMap>,
+    re_report: Option<&ReAnalysisReport>,
+    warnings: &mut Vec<String>,
+    skipped_details: &mut Vec<BuildSkipDetail>,
+) -> (Vec<u8>, usize, usize, usize, usize, bool) {
+    let ext_low = Path::new(rel_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let base_low = rel_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(rel_name)
+        .to_ascii_lowercase();
+
+    // 1. Standalone image files (including DOS Deluxe Paint .LBM/.BBM and .PCX!)
+    if matches!(ext_low.as_str(), "png" | "bmp" | "jpg" | "jpeg" | "lbm" | "bbm" | "pcx")
+        && file_texts.is_empty()
+    {
+        for tx in file_textures {
+            if let Some(ep) = texture_overrides.get(&tx.id) {
+                if let Some(new_b) = patch_standalone_image_bytes(&ext_low, orig_bytes, Path::new(ep)) {
+                    return (new_b, 0, 1, 0, 0, false);
+                }
+                if skipped_details.len() < 80 {
+                    skipped_details.push(BuildSkipDetail {
+                        index: 0,
+                        location: rel_name.to_string(),
+                        reason: format!("Не удалось перекодировать изображение .{ext_low}"),
+                        recommendation: "Проверьте размеры PNG и повторите попытку.".to_string(),
+                        byte_len: 0,
+                        max_bytes: orig_bytes.len(),
+                    });
+                }
+            }
+        }
+        return (orig_bytes.to_vec(), 0, 0, 0, 0, false);
+    }
+
+    // 2. Structured text files (.TXT, .DOC, .MSG, .JSON, .PO, .CSV, .XML, .INI, .RPY, .KS, ...)
+    if TEXT_STRUCT_EXTS.contains(&ext_low.as_str()) {
+        let (nb, pt) = patch_structured_text_bytes(&ext_low, platform, orig_bytes, file_texts, text_overrides);
+        return (nb, pt, 0, 0, 0, false);
+    }
+
+    // 3. Dedicated lossless DOS containers (AGOS GAMEPC, Blue Byte XLD, Westwood PAK)
+    let mut raw = orig_bytes.to_vec();
+    let mut patched_texts = 0usize;
+    let mut patched_textures = 0usize;
+    let mut applied_region = 0usize;
+    let mut applied_bugs = 0usize;
+
+    let owned_texts: Vec<StudioTextEntry> = file_texts.iter().map(|t| (*t).clone()).collect();
+    if base_low == "gamepc" && !owned_texts.is_empty() {
+        if let Some(repacked) = re_workbench::repack_agos_gamepc(&raw, text_overrides, &owned_texts) {
+            raw = repacked;
+            patched_texts = owned_texts.iter().filter(|t| text_overrides.contains_key(&t.id)).count();
+        }
+    } else if raw.len() >= 8 && &raw[0..6] == b"XLD0I\0" && !owned_texts.is_empty() {
+        if let Some((repacked, app, sk)) = re_workbench::repack_bluebyte_xld(&raw, &owned_texts, text_overrides, tbl) {
+            raw = repacked;
+            patched_texts += app;
+            skipped_details.extend(sk);
+        }
+    } else if ext_low == "pak" && !owned_texts.is_empty() {
+        if let Some((repacked, app, sk)) = re_workbench::repack_westwood_pak(&raw, &owned_texts, text_overrides, tbl) {
+            raw = repacked;
+            patched_texts += app;
+            skipped_details.extend(sk);
+        }
+    } else {
+        // 4. Generic binary / ROM / DOS .EXE/.COM/.DAT/.OVR/.MIX patching + pointer relocation
+        let mut free_cursor: Vec<(u64, usize, u64)> = re_report
+            .map(|r| {
+                r.free_space_regions
+                    .iter()
+                    .map(|f| (f.offset, f.length, f.cpu_addr))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for entry in file_texts {
+            let Some(new_val) = text_overrides.get(&entry.id) else { continue };
+            if new_val.trim().is_empty() {
+                continue;
+            }
+            let Some(off) = entry.offset else {
+                let msg = format!("Пропущена строка #{} ({}): нет точного смещения в бинарнике", entry.index, entry.location);
+                warnings.push(msg);
+                if skipped_details.len() < 80 {
+                    skipped_details.push(BuildSkipDetail {
+                        index: entry.index,
+                        location: entry.location.clone(),
+                        reason: "Нет бинарного смещения (строка загружена из внешнего JSON/индекса).".to_string(),
+                        recommendation: "Внесите изменение в проект или привяжите таблицу указателей/.TBL.".to_string(),
+                        byte_len: entry.byte_len,
+                        max_bytes: entry.max_bytes.unwrap_or(0),
+                    });
+                }
+                continue;
+            };
+            let start = off as usize;
+            let max_b = entry.max_bytes.unwrap_or(0);
+            if max_b == 0 {
+                let (reason, rec) = if matches!(entry.encoding.as_str(), "VRC7-JP" | "VRC7-RU") {
+                    (
+                        "Сжатый VRC7 6-bit поток со словарем 192 записей".to_string(),
+                        "Для записи требуется пересборка/рекомпрессия 6-bit блока и таблицы указателей (через Python-компилятор проекта).".to_string(),
+                    )
+                } else {
+                    (
+                        "Переменный или сжатый слот без фиксированного лимита байт".to_string(),
+                        "Убедитесь, что строка не упакована, либо экспортируйте текст и пересоберите контейнер профильным компилятором.".to_string(),
+                    )
+                };
+                warnings.push(format!("Пропущена строка #{} ({}): {reason}", entry.index, entry.location));
+                if skipped_details.len() < 80 {
+                    skipped_details.push(BuildSkipDetail {
+                        index: entry.index,
+                        location: entry.location.clone(),
+                        reason,
+                        recommendation: rec,
+                        byte_len: entry.byte_len,
+                        max_bytes: 0,
+                    });
+                }
+                continue;
+            }
+            let encoded = rom_engines::encode_for_name(&entry.encoding, new_val, tbl);
+            if encoded.len() <= max_b && start + max_b <= raw.len() {
+                raw[start..start + encoded.len()].copy_from_slice(&encoded);
+                let pad_byte = if entry.encoding == "ASCII" {
+                    b' '
+                } else if matches!(entry.encoding.as_str(), "VRC7-JP" | "VRC7-RU") {
+                    if entry.location.starts_with("B47_BMSG") { 0xFC } else { 0xFF }
+                } else {
+                    0x00
+                };
+                for b in &mut raw[start + encoded.len()..start + max_b] {
+                    *b = pad_byte;
+                }
+                patched_texts += 1;
+            } else if let (Some(poff), Some(pwidth), Some(pbase)) =
+                (entry.pointer_offset, entry.pointer_width, entry.pointer_base)
+            {
+                let need = encoded.len() + 1;
+                let mut relocated = false;
+                for cave in &mut free_cursor {
+                    if cave.1 >= need && (cave.0 as usize) + need <= raw.len() {
+                        let dst_off = cave.0 as usize;
+                        raw[dst_off..dst_off + encoded.len()].copy_from_slice(&encoded);
+                        raw[dst_off + encoded.len()] = 0x00;
+                        let new_cpu = if cave.2 > 0 { cave.2 } else { pbase.saturating_add(cave.0) };
+                        let po = poff as usize;
+                        match (pwidth, entry.pointer_be) {
+                            (2, false) if po + 2 <= raw.len() => raw[po..po + 2].copy_from_slice(&(new_cpu as u16).to_le_bytes()),
+                            (2, true) if po + 2 <= raw.len() => raw[po..po + 2].copy_from_slice(&(new_cpu as u16).to_be_bytes()),
+                            (4, false) if po + 4 <= raw.len() => raw[po..po + 4].copy_from_slice(&(new_cpu as u32).to_le_bytes()),
+                            (4, true) if po + 4 <= raw.len() => raw[po..po + 4].copy_from_slice(&(new_cpu as u32).to_be_bytes()),
+                            _ => continue,
+                        }
+                        cave.0 += need as u64;
+                        cave.1 -= need;
+                        if cave.2 > 0 {
+                            cave.2 += need as u64;
+                        }
+                        patched_texts += 1;
+                        relocated = true;
+                        warnings.push(format!("Строка #{} ({}) перенесена в свободное место @0x{dst_off:06X} с пересчетом указателя.", entry.index, entry.location));
+                        break;
+                    }
+                }
+                if !relocated {
+                    let reason = format!("Превышен лимит слота: {} > {} байт (свободных блоков недостаточно)", encoded.len(), max_b);
+                    warnings.push(format!("Пропущена строка #{} ({}): {reason}", entry.index, entry.location));
+                    if skipped_details.len() < 80 {
+                        skipped_details.push(BuildSkipDetail {
+                            index: entry.index,
+                            location: entry.location.clone(),
+                            reason,
+                            recommendation: format!("Сократите формулировку до {max_b} байт (без грубых сокращений) либо расширьте банк/свободное место в ROM."),
+                            byte_len: encoded.len(),
+                            max_bytes: max_b,
+                        });
+                    }
+                }
+            } else {
+                let reason = format!("Превышен лимит фиксированного слота: {} > {} байт (указатель не найден)", encoded.len(), max_b);
+                warnings.push(format!("Пропущена строка #{} ({}): {reason}", entry.index, entry.location));
+                if skipped_details.len() < 80 {
+                    skipped_details.push(BuildSkipDetail {
+                        index: entry.index,
+                        location: entry.location.clone(),
+                        reason,
+                        recommendation: format!("Укоротите перевод до {max_b} байт либо найдите таблицу указателей во вкладке 'Анализ / RE' для переноса строки."),
+                        byte_len: encoded.len(),
+                        max_bytes: max_b,
+                    });
+                }
+            }
+        }
+    }
+
+    // Embedded ROM / DOS / PS1 texture re-encoding
+    for tex in file_textures {
+        let Some(edited_path) = texture_overrides.get(&tex.id) else { continue };
+        if let (Some(off), Some(len)) = (tex.rom_offset, tex.rom_byte_len) {
+            if let Ok(img) = image::open(edited_path) {
+                let rgba = img.to_rgba8();
+                let enc_opt: Option<Vec<u8>> = match tex.format.as_str() {
+                    "nes_chr" => Some(encode_2bpp_sheet(&rgba, len / 16)),
+                    "gb_2bpp" => Some(re_workbench::encode_2bpp_gb_sheet(&rgba, len / 16)),
+                    "snes_4bpp" => Some(re_workbench::encode_4bpp_snes_sheet(&rgba, len / 32)),
+                    "md_4bpp" => Some(re_workbench::encode_4bpp_md_sheet(&rgba, len / 32)),
+                    "gba_4bpp" => Some(re_workbench::encode_4bpp_gba_sheet(&rgba, len / 32)),
+                    "dos_1bpp" => {
+                        let gh = if rgba.height() >= 256 { 16 } else { 8 };
+                        Some(re_workbench::encode_1bpp_font_sheet(&rgba, gh, len / gh))
+                    }
+                    "ps1_tim" => Some(re_workbench::encode_rgba_to_tim_16bpp(&rgba)),
+                    _ => None,
+                };
+                if let Some(enc) = enc_opt {
+                    let start = off as usize;
+                    if enc.len() <= len && start + enc.len() <= raw.len() {
+                        raw[start..start + enc.len()].copy_from_slice(&enc);
+                        patched_textures += 1;
+                        continue;
+                    }
+                }
+            }
+            warnings.push(format!("Текстура {} ({}) сохранена отдельно как PNG-оверлей.", tex.name, tex.format));
+            if skipped_details.len() < 80 {
+                skipped_details.push(BuildSkipDetail {
+                    index: 0,
+                    location: tex.name.clone(),
+                    reason: format!("Не удалось перекодировать текстуру формата '{}' на месте", tex.format),
+                    recommendation: "Проверьте размеры/палитру PNG либо вшейте текстуру специализированным конвертером формата.".to_string(),
+                    byte_len: 0,
+                    max_bytes: len,
+                });
+            }
+        }
+    }
+
+    // Region lock & protection patches
+    for rp in region_patches.iter().filter(|r| r.enabled && r.can_auto_patch) {
+        let mut ok_any = false;
+        for op in &rp.patch_ops {
+            if let Some(repl) = hex_to_bytes(&op.replacement_hex) {
+                let s = op.offset as usize;
+                if s + repl.len() <= raw.len() {
+                    raw[s..s + repl.len()].copy_from_slice(&repl);
+                    ok_any = true;
+                }
+            }
+        }
+        if ok_any {
+            applied_region += 1;
+        }
+    }
+
+    // 1G bugfix patches
+    for bf in bugfixes.iter().filter(|b| b.enabled && b.can_auto_patch) {
+        let mut ok_any = false;
+        for op in &bf.patch_ops {
+            if let Some(repl) = hex_to_bytes(&op.replacement_hex) {
+                let s = op.offset as usize;
+                if s + repl.len() <= raw.len() {
+                    raw[s..s + repl.len()].copy_from_slice(&repl);
+                    ok_any = true;
+                }
+            }
+        }
+        if ok_any {
+            applied_bugs += 1;
+        }
+    }
+
+    let checksum_recalc = recalc_rom_checksums(&ext_low, &mut raw);
+    (raw, patched_texts, patched_textures, applied_region, applied_bugs, checksum_recalc)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_patched_zip_archive(
+    source_path: &Path,
+    final_output: &Path,
+    platform: &str,
+    texts: &[StudioTextEntry],
+    text_overrides: &BTreeMap<String, String>,
+    textures: &[StudioTextureEntry],
+    texture_overrides: &BTreeMap<String, String>,
+    media: &[StudioMediaEntry],
+    subtitle_overrides: &BTreeMap<String, Vec<SubtitleCue>>,
+    region_patches: &[RegionProtectionFinding],
+    bugfixes: &[OriginalBugFinding],
+    tbl: Option<&TblMap>,
+    re_report: Option<&ReAnalysisReport>,
+    warnings: &mut Vec<String>,
+    skipped_details: &mut Vec<BuildSkipDetail>,
+) -> Result<(usize, usize, usize, usize, usize, bool), String> {
+    use std::io::{BufWriter, Read, Write};
+    let file_sz = fs::metadata(source_path).map(|m| m.len()).unwrap_or(0);
+    let is_large = file_sz > 2_000_000_000;
+
+    let mut texts_by_file: BTreeMap<String, Vec<&StudioTextEntry>> = BTreeMap::new();
+    for t in texts {
+        if text_overrides.get(&t.id).map(|v| !v.trim().is_empty()).unwrap_or(false) {
+            let key = t.source_file.replace('\\', "/");
+            texts_by_file.entry(key).or_default().push(t);
+        }
+    }
+    let mut tex_by_file: BTreeMap<String, Vec<&StudioTextureEntry>> = BTreeMap::new();
+    for tx in textures {
+        if texture_overrides.contains_key(&tx.id) {
+            let key = tx.name.replace('\\', "/");
+            tex_by_file.entry(key).or_default().push(tx);
+        }
+    }
+
+    let mut target_files: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for k in texts_by_file.keys() { target_files.insert(k.clone()); }
+    for k in tex_by_file.keys() { target_files.insert(k.clone()); }
+
+    let mut zip_in = zip::ZipArchive::new(fs::File::open(source_path).map_err(|e| format!("Открытие архива: {e}"))?)
+        .map_err(|e| format!("Чтение ZIP/DOSZ: {e}"))?;
+
+    let mut patched_entries: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut total_texts = 0usize;
+    let mut total_textures = 0usize;
+    let mut total_subs = 0usize;
+    let mut total_reg = 0usize;
+    let mut total_bugs = 0usize;
+    let mut any_csum = false;
+
+    for i in 0..zip_in.len() {
+        let Ok(mut en) = zip_in.by_index(i) else { continue };
+        if en.is_dir() { continue; }
+        let norm_name = en.name().replace('\\', "/");
+        if !target_files.contains(&norm_name) { continue; }
+        if en.size() > 64 * 1024 * 1024 {
+            warnings.push(format!("Пропущен крупный файл внутри архива (> 64 МБ): {norm_name}"));
+            continue;
+        }
+        let mut orig_b = Vec::with_capacity(en.size() as usize);
+        if en.read_to_end(&mut orig_b).is_err() {
+            warnings.push(format!("Не удалось распаковать {norm_name} из архива."));
+            continue;
+        }
+        drop(en);
+        let ft = texts_by_file.get(&norm_name).map(|v| v.as_slice()).unwrap_or(&[]);
+        let fx = tex_by_file.get(&norm_name).map(|v| v.as_slice()).unwrap_or(&[]);
+        let (nb, pt, px, ar, ab, cs) = patch_single_file_bytes(
+            &norm_name, platform, &orig_b, ft, text_overrides, fx, texture_overrides,
+            region_patches, bugfixes, tbl, re_report, warnings, skipped_details,
+        );
+        if pt + px + ar + ab > 0 {
+            patched_entries.insert(norm_name, nb);
+            total_texts += pt; total_textures += px; total_reg += ar; total_bugs += ab; any_csum |= cs;
+        }
+    }
+
+    for miss in &target_files {
+        if !patched_entries.contains_key(miss) {
+            if let Some(ft) = texts_by_file.get(miss) {
+                for t in ft.iter().take(5) {
+                    if skipped_details.len() < 80 && !skipped_details.iter().any(|s| s.index == t.index) {
+                        skipped_details.push(BuildSkipDetail {
+                            index: t.index,
+                            location: format!("{} @ {}", miss, t.location),
+                            reason: "Не удалось вшить изменение в этот файл внутри архива".to_string(),
+                            recommendation: "Проверьте кодировку, лимит байт или экспортируйте перевод и пересоберите файл вручную.".to_string(),
+                            byte_len: t.byte_len,
+                            max_bytes: t.max_bytes.unwrap_or(0),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let mut srt_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    for m in media {
+        if let Some(cues) = subtitle_overrides.get(&m.id) {
+            let sname = Path::new(&m.name).with_extension("srt").to_string_lossy().replace('\\', "/");
+            srt_entries.push((format!("subtitles/{sname}"), format_srt(cues).into_bytes()));
+            total_subs += cues.len();
+        }
+    }
+
+    if total_texts + total_textures + total_subs + total_reg + total_bugs == 0 {
+        return Ok((0, 0, 0, 0, 0, false));
+    }
+
+    let out_f = fs::File::create(final_output).map_err(|e| format!("Создание итогового архива: {e}"))?;
+    let mut zw = zip::ZipWriter::new(BufWriter::new(out_f));
+    let total_in = zip_in.len();
+    for i in 0..total_in {
+        let orig_entry = zip_in.by_index(i).map_err(|e| format!("Чтение записи ZIP #{i}: {e}"))?;
+        let raw_name = orig_entry.name().to_string();
+        let norm_name = raw_name.replace('\\', "/");
+        if let Some(new_bytes) = patched_entries.remove(&norm_name) {
+            drop(orig_entry);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .large_file(is_large);
+            zw.start_file(&raw_name, opts).map_err(|e| format!("Запись {raw_name}: {e}"))?;
+            zw.write_all(&new_bytes).map_err(|e| format!("Запись байт {raw_name}: {e}"))?;
+        } else {
+            zw.raw_copy_file(orig_entry).map_err(|e| format!("Копирование {raw_name}: {e}"))?;
+        }
+    }
+    for (sp, sbytes) in srt_entries {
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(is_large);
+        zw.start_file(&sp, opts).map_err(|e| format!("Запись субтитров {sp}: {e}"))?;
+        zw.write_all(&sbytes).map_err(|e| format!("Запись байт {sp}: {e}"))?;
+    }
+    zw.finish().map_err(|e| format!("Финализация архива: {e}"))?;
+    Ok((total_texts, total_textures, total_subs, total_reg, total_bugs, any_csum))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_patched_7z_archive(
+    source_path: &Path,
+    final_output: &Path,
+    stage_dir: &Path,
+    platform: &str,
+    texts: &[StudioTextEntry],
+    text_overrides: &BTreeMap<String, String>,
+    textures: &[StudioTextureEntry],
+    texture_overrides: &BTreeMap<String, String>,
+    region_patches: &[RegionProtectionFinding],
+    bugfixes: &[OriginalBugFinding],
+    tbl: Option<&TblMap>,
+    re_report: Option<&ReAnalysisReport>,
+    warnings: &mut Vec<String>,
+    skipped_details: &mut Vec<BuildSkipDetail>,
+) -> Result<(usize, usize, usize, usize, bool), String> {
+    let sz_exe = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+    if !sz_exe.is_file() {
+        return Err("7z.exe не найден для пересборки .7z архива.".to_string());
+    }
+    let mut texts_by_file: BTreeMap<String, Vec<&StudioTextEntry>> = BTreeMap::new();
+    for t in texts {
+        if text_overrides.get(&t.id).map(|v| !v.trim().is_empty()).unwrap_or(false) {
+            texts_by_file.entry(t.source_file.replace('\\', "/")).or_default().push(t);
+        }
+    }
+    let mut tex_by_file: BTreeMap<String, Vec<&StudioTextureEntry>> = BTreeMap::new();
+    for tx in textures {
+        if texture_overrides.contains_key(&tx.id) {
+            tex_by_file.entry(tx.name.replace('\\', "/")).or_default().push(tx);
+        }
+    }
+    let mut target_files: Vec<String> = texts_by_file.keys().chain(tex_by_file.keys()).cloned().collect();
+    target_files.sort();
+    target_files.dedup();
+    if target_files.is_empty() {
+        return Ok((0, 0, 0, 0, false));
+    }
+    let _ = fs::remove_dir_all(stage_dir);
+    fs::create_dir_all(stage_dir).map_err(|e| format!("Создание временной папки 7z: {e}"))?;
+    let mut xcmd = std::process::Command::new(sz_exe);
+    xcmd.args(["x", "-y", &format!("-o{}", stage_dir.display())]).arg(source_path);
+    for tf in &target_files { xcmd.arg(tf); }
+    configure_silent_std_command(&mut xcmd);
+    let _ = xcmd.output().map_err(|e| format!("7z extract: {e}"))?;
+
+    let mut updated = Vec::new();
+    let (mut tot_t, mut tot_x, mut tot_r, mut tot_b, mut csum) = (0, 0, 0, 0, false);
+    for tf in &target_files {
+        let fp = stage_dir.join(tf);
+        if !fp.is_file() { continue; }
+        let Ok(orig_b) = fs::read(&fp) else { continue };
+        let ft = texts_by_file.get(tf).map(|v| v.as_slice()).unwrap_or(&[]);
+        let fx = tex_by_file.get(tf).map(|v| v.as_slice()).unwrap_or(&[]);
+        let (nb, pt, px, ar, ab, cs) = patch_single_file_bytes(
+            tf, platform, &orig_b, ft, text_overrides, fx, texture_overrides,
+            region_patches, bugfixes, tbl, re_report, warnings, skipped_details,
+        );
+        if pt + px + ar + ab > 0 && fs::write(&fp, &nb).is_ok() {
+            updated.push(tf.clone());
+            tot_t += pt; tot_x += px; tot_r += ar; tot_b += ab; csum |= cs;
+        }
+    }
+    if updated.is_empty() {
+        let _ = fs::remove_dir_all(stage_dir);
+        return Ok((0, 0, 0, 0, false));
+    }
+    fs::copy(source_path, final_output).map_err(|e| format!("Копирование .7z: {e}"))?;
+    let mut ucmd = std::process::Command::new(sz_exe);
+    ucmd.current_dir(stage_dir).args(["u", "-y"]).arg(final_output);
+    for tf in &updated { ucmd.arg(tf); }
+    configure_silent_std_command(&mut ucmd);
+    let status = ucmd.status().map_err(|e| format!("7z update: {e}"))?;
+    let _ = fs::remove_dir_all(stage_dir);
+    if !status.success() {
+        return Err("Команда 7z u завершилась с ошибкой.".to_string());
+    }
+    Ok((tot_t, tot_x, tot_r, tot_b, csum))
+}
+
+/// Non-destructively patches a COPY of the original game file/archive/folder and never touches the original.
 pub fn build_patched_copy(
     source_path: &Path,
     branch: &str,
@@ -2879,37 +3691,86 @@ pub fn build_patched_copy(
         let stem = source_path.file_stem().unwrap_or_default().to_string_lossy();
         let ext_raw = source_path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let ext_low = ext_raw.to_ascii_lowercase();
+        let eff_platform = crate::target_resolver::detect_platform(source_path, Some(source_path));
 
-        // Protect archives & optical disc containers from destructive raw-offset overwriting!
-        if matches!(
+        // 1. NATIVE ARCHIVE REPACKING (.zip / .dosz via zero-recompression raw_copy_file, .7z via silent 7z.exe)!
+        if matches!(ext_low.as_str(), "zip" | "dosz") {
+            let out_name = format!("{stem}_STORM_{safe_branch}.{ext_raw}");
+            final_output = out_dir.join(out_name);
+            match build_patched_zip_archive(
+                source_path, &final_output, &eff_platform, texts, text_overrides,
+                textures, texture_overrides, media, subtitle_overrides,
+                region_patches, bugfixes, tbl, re_report, &mut warnings, &mut skipped_details,
+            ) {
+                Ok((pt, px, ps, ar, ab, cs)) => {
+                    patched_texts = pt; patched_textures = px; patched_subtitles = ps;
+                    applied_region = ar; applied_bugs = ab; checksum_recalculated = cs;
+                    if pt + px + ps + ar + ab == 0 {
+                        let first_r = skipped_details.first().map(|d| d.reason.clone()).unwrap_or_else(|| "Ни одна из правок не подошла для прямой записи в архив.".to_string());
+                        let first_rec = skipped_details.first().map(|d| d.recommendation.clone()).unwrap_or_else(|| "Проверьте список пропущенных записей ниже, размер слотов и кодировку файлов внутри архива.".to_string());
+                        return fail_result(
+                            format!("Итоговый архив не создан: применено 0 из {requested_edits} правок. {first_r}"),
+                            first_rec, String::new(), warnings, skipped_details,
+                        );
+                    }
+                    warnings.push(format!("Итоговый архив .{ext_low} собран без пересжатия нетронутых файлов (готово к запуску в DOSBox Pure / RetroArch)."));
+                }
+                Err(e) => {
+                    return fail_result(
+                        format!("Ошибка сборки архива .{ext_low}: {e}"),
+                        "Проверьте свободное место на диске и убедитесь, что архив не заблокирован другим процессом.".to_string(),
+                        clean_windows_path(&final_output), warnings, skipped_details,
+                    );
+                }
+            }
+        } else if ext_low == "7z" {
+            let out_name = format!("{stem}_STORM_{safe_branch}.{ext_raw}");
+            final_output = out_dir.join(out_name);
+            let stage_dir = out_dir.join(format!("_7z_stage_{safe_branch}"));
+            match build_patched_7z_archive(
+                source_path, &final_output, &stage_dir, &eff_platform, texts, text_overrides,
+                textures, texture_overrides, region_patches, bugfixes, tbl, re_report,
+                &mut warnings, &mut skipped_details,
+            ) {
+                Ok((pt, px, ar, ab, cs)) => {
+                    patched_texts = pt; patched_textures = px; applied_region = ar;
+                    applied_bugs = ab; checksum_recalculated = cs;
+                    if pt + px + ar + ab == 0 {
+                        return fail_result(
+                            format!("Итоговый архив .7z не создан: применено 0 из {requested_edits} правок."),
+                            "Проверьте, что изменяемые файлы доступны в архиве и не превышают фиксированные слоты.".to_string(),
+                            String::new(), warnings, skipped_details,
+                        );
+                    }
+                }
+                Err(e) => {
+                    return fail_result(
+                        format!("Не удалось пересобрать .7z: {e}"),
+                        "Убедитесь, что 7z.exe доступен в F:\\STORM ALL PROJECTS\\tools\\7z.exe, либо конвертируйте игру в .ZIP/.DOSZ.".to_string(),
+                        String::new(), warnings, skipped_details,
+                    );
+                }
+            }
+        } else if matches!(
             ext_low.as_str(),
-            "zip" | "dosz" | "7z" | "rar" | "iso" | "chd" | "rvz" | "wbfs" | "nsp" | "xci" | "cia" | "3ds" | "cso" | "gdi" | "cdi"
+            "rar" | "iso" | "chd" | "rvz" | "wbfs" | "nsp" | "xci" | "cia" | "3ds" | "cso" | "gdi" | "cdi"
         ) {
             let manifest_path = out_dir.join(format!("{stem}_STORM_{safe_branch}_manifest.json"));
             let text_items: Vec<serde_json::Value> = texts
                 .iter()
                 .filter_map(|t| {
                     let tr = text_overrides.get(&t.id)?;
-                    if tr.trim().is_empty() {
-                        return None;
-                    }
+                    if tr.trim().is_empty() { return None; }
                     Some(serde_json::json!({
-                        "index": t.index,
-                        "source_file": t.source_file,
-                        "location": t.location,
-                        "encoding": t.encoding,
-                        "original": t.original,
-                        "translation": tr,
+                        "index": t.index, "source_file": t.source_file, "location": t.location,
+                        "encoding": t.encoding, "original": t.original, "translation": tr,
                     }))
                 })
                 .collect();
             let manifest = serde_json::json!({
-                "source": clean_windows_path(source_path),
-                "branch": branch,
+                "source": clean_windows_path(source_path), "branch": branch,
                 "container_format": ext_low.to_ascii_uppercase(),
-                "texts": text_items,
-                "textures_count": requested_textures,
-                "subtitles_count": requested_subs,
+                "texts": text_items, "textures_count": requested_textures, "subtitles_count": requested_subs,
             });
             let _ = fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).unwrap_or_default());
             for t in texts {
@@ -2917,339 +3778,111 @@ pub fn build_patched_copy(
                     skipped_details.push(BuildSkipDetail {
                         index: t.index,
                         location: format!("{} @ {}", t.source_file, t.location),
-                        reason: format!("Файл упакован внутри контейнера .{}", ext_low),
-                        recommendation: "Распакуйте исходный файл из архива/образа, внесите правки напрямую или пересоберите контейнер профильной утилитой.".to_string(),
-                        byte_len: t.byte_len,
-                        max_bytes: t.max_bytes.unwrap_or(0),
+                        reason: format!("Файл упакован внутри образа/архива .{}", ext_low),
+                        recommendation: "Для прямой пересборки используйте .ZIP/.DOSZ/.7Z или пересоберите оптический образ через chdman/mkisofs.".to_string(),
+                        byte_len: t.byte_len, max_bytes: t.max_bytes.unwrap_or(0),
                     });
                 }
             }
             for m in media {
                 if let Some(cues) = subtitle_overrides.get(&m.id) {
                     let srt_p = out_dir.join("subtitles").join(Path::new(&m.name).with_extension("srt"));
-                    if let Some(p) = srt_p.parent() {
-                        let _ = fs::create_dir_all(p);
-                    }
+                    if let Some(p) = srt_p.parent() { let _ = fs::create_dir_all(p); }
                     let _ = fs::write(&srt_p, format_srt(cues).as_bytes());
                 }
             }
             let sz_h = fs::metadata(source_path).map(|m| format_bytes_human(m.len())).unwrap_or_default();
             warnings.push(format!("Правки сохранены в манифест: {}", clean_windows_path(&manifest_path)));
             return fail_result(
-                format!("Нельзя безопасно перезаписать бинарные смещения напрямую внутри архива/образа .{} ({sz_h}).", ext_low.to_ascii_uppercase()),
-                format!("Все правки сохранены в манифест {}. Распакуйте целевой файл (EXE/DAT/ROM) из архива или пересоберите образ через профильный инструмент (7z/chdman/mkisofs/и т.п.).", clean_windows_path(&manifest_path)),
-                clean_windows_path(&manifest_path),
-                warnings,
-                skipped_details,
+                format!("Нельзя безопасно перезаписать бинарные смещения напрямую внутри образа/RAR .{} ({sz_h}).", ext_low.to_ascii_uppercase()),
+                format!("Все правки сохранены в манифест {}. Распакуйте целевые файлы или пересоберите образ профильной утилитой (chdman/mkisofs/7z).", clean_windows_path(&manifest_path)),
+                clean_windows_path(&manifest_path), warnings, skipped_details,
             );
-        }
-
-        let file_sz = fs::metadata(source_path).map(|m| m.len()).unwrap_or(0);
-        if file_sz > 256 * 1024 * 1024 {
-            return fail_result(
-                format!("Файл слишком велик для прямой правки в памяти ({}).", format_bytes_human(file_sz)),
-                "Выделите отдельный файл ресурсов/текста внутри игры либо используйте специализированный инструмент пересборки.".to_string(),
-                String::new(),
-                warnings,
-                skipped_details,
-            );
-        }
-
-        let out_name = if ext_raw.is_empty() {
-            format!("{stem}_STORM_{safe_branch}")
         } else {
-            format!("{stem}_STORM_{safe_branch}.{ext_raw}")
-        };
-        final_output = out_dir.join(out_name);
-        let mut raw = match fs::read(source_path) {
-            Ok(b) => b,
-            Err(e) => {
+            let file_sz = fs::metadata(source_path).map(|m| m.len()).unwrap_or(0);
+            if file_sz > 256 * 1024 * 1024 {
                 return fail_result(
-                    format!("Не удалось прочитать исходный файл: {e}"),
-                    "Проверьте, не заблокирован ли файл эмулятором/антивирусом и есть ли права на чтение.".to_string(),
-                    String::new(),
-                    warnings,
-                    skipped_details,
+                    format!("Файл слишком велик для прямой правки в памяти ({}).", format_bytes_human(file_sz)),
+                    "Выделите отдельный файл ресурсов/текста внутри игры либо используйте специализированный инструмент пересборки.".to_string(),
+                    String::new(), warnings, skipped_details,
                 );
             }
-        };
-
-        // 0. Lossless AGOS GAMEPC repacker when applicable
-        if source_path.file_name().and_then(|n| n.to_str()).map(|n| n.eq_ignore_ascii_case("gamepc")).unwrap_or(false) {
-            if let Some(repacked) = re_workbench::repack_agos_gamepc(&raw, text_overrides, texts) {
-                raw = repacked;
-                patched_texts = text_overrides.len();
+            let out_name = if ext_raw.is_empty() {
+                format!("{stem}_STORM_{safe_branch}")
+            } else {
+                format!("{stem}_STORM_{safe_branch}.{ext_raw}")
+            };
+            final_output = out_dir.join(out_name);
+            let raw = match fs::read(source_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    return fail_result(
+                        format!("Не удалось прочитать исходный файл: {e}"),
+                        "Проверьте, не заблокирован ли файл эмулятором/антивирусом и есть ли права на чтение.".to_string(),
+                        String::new(), warnings, skipped_details,
+                    );
+                }
+            };
+            let ft: Vec<&StudioTextEntry> = texts.iter().collect();
+            let fx: Vec<&StudioTextureEntry> = textures.iter().collect();
+            let rel_name = source_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let (patched_raw, pt, px, ar, ab, cs) = patch_single_file_bytes(
+                &rel_name, &eff_platform, &raw, &ft, text_overrides, &fx, texture_overrides,
+                region_patches, bugfixes, tbl, re_report, &mut warnings, &mut skipped_details,
+            );
+            patched_texts = pt; patched_textures = px; applied_region = ar;
+            applied_bugs = ab; checksum_recalculated = cs;
+            let total_applied = patched_texts + patched_textures + patched_subtitles + applied_region + applied_bugs;
+            if total_applied == 0 {
+                let first_r = skipped_details.first().map(|d| d.reason.clone()).unwrap_or_else(|| "Ни одна из внесенных правок не подошла для прямой записи.".to_string());
+                let first_rec = skipped_details.first().map(|d| d.recommendation.clone()).unwrap_or_else(|| "Проверьте список пропущенных записей ниже, размер слотов, кодировку .TBL и структуру файла.".to_string());
+                return fail_result(
+                    format!("Новый файл не создан: применено 0 из {requested_edits} правок. {first_r}"),
+                    first_rec, String::new(), warnings, skipped_details,
+                );
             }
-        } else {
-            // 1. Binary text patching with automatic free-space pointer relocation (#2605)!
-            let mut free_cursor: Vec<(u64, usize, u64)> = re_report
-                .map(|r| {
-                    r.free_space_regions
-                        .iter()
-                        .map(|f| (f.offset, f.length, f.cpu_addr))
-                        .collect()
-                })
-                .unwrap_or_default();
-            for entry in texts {
-                let Some(new_val) = text_overrides.get(&entry.id) else { continue };
-                if new_val.trim().is_empty() {
-                    continue;
-                }
-                let Some(off) = entry.offset else {
-                    let msg = format!("Пропущена строка #{} ({}): нет точного смещения в бинарнике", entry.index, entry.location);
-                    warnings.push(msg);
-                    if skipped_details.len() < 80 {
-                        skipped_details.push(BuildSkipDetail {
-                            index: entry.index,
-                            location: entry.location.clone(),
-                            reason: "Нет бинарного смещения (строка загружена из внешнего JSON/индекса).".to_string(),
-                            recommendation: "Внесите изменение в проект или привяжите таблицу указателей/.TBL.".to_string(),
-                            byte_len: entry.byte_len,
-                            max_bytes: entry.max_bytes.unwrap_or(0),
-                        });
-                    }
-                    continue;
-                };
-                let start = off as usize;
-                let max_b = entry.max_bytes.unwrap_or(0);
-                if max_b == 0 {
-                    let (reason, rec) = if matches!(entry.encoding.as_str(), "VRC7-JP" | "VRC7-RU") {
-                        (
-                            "Сжатый VRC7 6-bit поток со словарем 192 записей".to_string(),
-                            "Для записи требуется пересборка/рекомпрессия 6-bit блока и таблицы указателей (через Python-компилятор проекта).".to_string(),
-                        )
-                    } else {
-                        (
-                            "Переменный или сжатый слот без фиксированного лимита байт".to_string(),
-                            "Убедитесь, что строка не упакована, либо экспортируйте текст и пересоберите контейнер профильным компилятором.".to_string(),
-                        )
-                    };
-                    warnings.push(format!("Пропущена строка #{} ({}): {reason}", entry.index, entry.location));
-                    if skipped_details.len() < 80 {
-                        skipped_details.push(BuildSkipDetail {
-                            index: entry.index,
-                            location: entry.location.clone(),
-                            reason,
-                            recommendation: rec,
-                            byte_len: entry.byte_len,
-                            max_bytes: 0,
-                        });
-                    }
-                    continue;
-                }
-                let encoded = rom_engines::encode_for_name(&entry.encoding, new_val, tbl);
-                if encoded.len() <= max_b && start + max_b <= raw.len() {
-                    raw[start..start + encoded.len()].copy_from_slice(&encoded);
-                    let pad_byte = if entry.encoding == "ASCII" {
-                        b' '
-                    } else if matches!(entry.encoding.as_str(), "VRC7-JP" | "VRC7-RU") {
-                        if entry.location.starts_with("B47_BMSG") { 0xFC } else { 0xFF }
-                    } else {
-                        0x00
-                    };
-                    for b in &mut raw[start + encoded.len()..start + max_b] {
-                        *b = pad_byte;
-                    }
-                    patched_texts += 1;
-                } else if let (Some(poff), Some(pwidth), Some(pbase)) =
-                    (entry.pointer_offset, entry.pointer_width, entry.pointer_base)
-                {
-                    let need = encoded.len() + 1;
-                    let mut relocated = false;
-                    for cave in &mut free_cursor {
-                        if cave.1 >= need && (cave.0 as usize) + need <= raw.len() {
-                            let dst_off = cave.0 as usize;
-                            raw[dst_off..dst_off + encoded.len()].copy_from_slice(&encoded);
-                            raw[dst_off + encoded.len()] = 0x00;
-                            let new_cpu = if cave.2 > 0 { cave.2 } else { pbase.saturating_add(cave.0) };
-                            let po = poff as usize;
-                            match (pwidth, entry.pointer_be) {
-                                (2, false) if po + 2 <= raw.len() => raw[po..po + 2].copy_from_slice(&(new_cpu as u16).to_le_bytes()),
-                                (2, true) if po + 2 <= raw.len() => raw[po..po + 2].copy_from_slice(&(new_cpu as u16).to_be_bytes()),
-                                (4, false) if po + 4 <= raw.len() => raw[po..po + 4].copy_from_slice(&(new_cpu as u32).to_le_bytes()),
-                                (4, true) if po + 4 <= raw.len() => raw[po..po + 4].copy_from_slice(&(new_cpu as u32).to_be_bytes()),
-                                _ => continue,
-                            }
-                            cave.0 += need as u64;
-                            cave.1 -= need;
-                            if cave.2 > 0 {
-                                cave.2 += need as u64;
-                            }
-                            patched_texts += 1;
-                            relocated = true;
-                            warnings.push(format!("Строка #{} ({}) перенесена в свободное место @0x{dst_off:06X} с пересчетом указателя.", entry.index, entry.location));
-                            break;
-                        }
-                    }
-                    if !relocated {
-                        let reason = format!("Превышен лимит слота: {} > {} байт (свободных блоков недостаточно)", encoded.len(), max_b);
-                        warnings.push(format!("Пропущена строка #{} ({}): {reason}", entry.index, entry.location));
-                        if skipped_details.len() < 80 {
-                            skipped_details.push(BuildSkipDetail {
-                                index: entry.index,
-                                location: entry.location.clone(),
-                                reason,
-                                recommendation: format!("Сократите формулировку до {max_b} байт (без грубых сокращений) либо расширьте банк/свободное место в ROM."),
-                                byte_len: encoded.len(),
-                                max_bytes: max_b,
-                            });
-                        }
-                    }
-                } else {
-                    let reason = format!("Превышен лимит фиксированного слота: {} > {} байт (указатель не найден)", encoded.len(), max_b);
-                    warnings.push(format!("Пропущена строка #{} ({}): {reason}", entry.index, entry.location));
-                    if skipped_details.len() < 80 {
-                        skipped_details.push(BuildSkipDetail {
-                            index: entry.index,
-                            location: entry.location.clone(),
-                            reason,
-                            recommendation: format!("Укоротите перевод до {max_b} байт либо найдите таблицу указателей во вкладке 'Анализ / RE' для переноса строки."),
-                            byte_len: encoded.len(),
-                            max_bytes: max_b,
-                        });
-                    }
-                }
+            if let Err(e) = fs::write(&final_output, &patched_raw) {
+                return fail_result(
+                    format!("Ошибка записи нового файла: {e}"),
+                    "Убедитесь, что файл не открыт в эмуляторе, достаточно свободного места и есть права на запись в папку сборки.".to_string(),
+                    clean_windows_path(&final_output), warnings, skipped_details,
+                );
             }
         }
+    } else {
+        let folder_name = source_path.file_name().unwrap_or_default().to_string_lossy();
+        let eff_platform = crate::target_resolver::detect_platform(source_path, None);
+        final_output = out_dir.join(format!("{folder_name}_STORM_{safe_branch}"));
+        fs::create_dir_all(&final_output).map_err(|e| e.to_string())?;
 
-        // 2. ROM / DOS / PS1 texture re-encoding
-        for tex in textures {
-            let Some(edited_path) = texture_overrides.get(&tex.id) else { continue };
-            if let (Some(off), Some(len)) = (tex.rom_offset, tex.rom_byte_len) {
-                if let Ok(img) = image::open(edited_path) {
-                    let rgba = img.to_rgba8();
-                    let enc_opt: Option<Vec<u8>> = match tex.format.as_str() {
-                        "nes_chr" => Some(encode_2bpp_sheet(&rgba, len / 16)),
-                        "gb_2bpp" => Some(re_workbench::encode_2bpp_gb_sheet(&rgba, len / 16)),
-                        "snes_4bpp" => Some(re_workbench::encode_4bpp_snes_sheet(&rgba, len / 32)),
-                        "md_4bpp" => Some(re_workbench::encode_4bpp_md_sheet(&rgba, len / 32)),
-                        "gba_4bpp" => Some(re_workbench::encode_4bpp_gba_sheet(&rgba, len / 32)),
-                        "dos_1bpp" => {
-                            let gh = if rgba.height() >= 256 { 16 } else { 8 };
-                            Some(re_workbench::encode_1bpp_font_sheet(&rgba, gh, len / gh))
-                        }
-                        "ps1_tim" => Some(re_workbench::encode_rgba_to_tim_16bpp(&rgba)),
-                        _ => None,
-                    };
-                    if let Some(enc) = enc_opt {
-                        let start = off as usize;
-                        if enc.len() <= len && start + enc.len() <= raw.len() {
-                            raw[start..start + enc.len()].copy_from_slice(&enc);
-                            patched_textures += 1;
+        let mut by_file: HashMap<String, Vec<&StudioTextEntry>> = HashMap::new();
+        for entry in texts {
+            if text_overrides.get(&entry.id).map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                by_file.entry(entry.source_file.clone()).or_default().push(entry);
+            }
+        }
+        for (rel, ft) in by_file {
+            let src_file = source_path.join(&rel);
+            let dst_file = final_output.join(&rel);
+            if let Some(p) = dst_file.parent() { let _ = fs::create_dir_all(p); }
+            if src_file.is_file() {
+                if let Ok(orig_b) = fs::read(&src_file) {
+                    if orig_b.len() <= 64 * 1024 * 1024 {
+                        let (nb, pt, px, ar, ab, cs) = patch_single_file_bytes(
+                            &rel, &eff_platform, &orig_b, &ft, text_overrides, &[], texture_overrides,
+                            region_patches, bugfixes, tbl, re_report, &mut warnings, &mut skipped_details,
+                        );
+                        if pt + px + ar + ab > 0 && fs::write(&dst_file, &nb).is_ok() {
+                            patched_texts += pt; patched_textures += px; applied_region += ar;
+                            applied_bugs += ab; checksum_recalculated |= cs;
                             continue;
                         }
                     }
                 }
-                warnings.push(format!("Текстура {} ({}) сохранена отдельно как PNG-оверлей.", tex.name, tex.format));
-                if skipped_details.len() < 80 {
-                    skipped_details.push(BuildSkipDetail {
-                        index: 0,
-                        location: tex.name.clone(),
-                        reason: format!("Не удалось перекодировать текстуру формата '{}' на месте", tex.format),
-                        recommendation: "Проверьте размеры/палитру PNG либо вшейте текстуру специализированным конвертером формата.".to_string(),
-                        byte_len: 0,
-                        max_bytes: len,
-                    });
-                }
             }
-        }
-
-        // 3. Region lock & protection patches
-        for rp in region_patches.iter().filter(|r| r.enabled && r.can_auto_patch) {
-            let mut ok_any = false;
-            for op in &rp.patch_ops {
-                if let Some(repl) = hex_to_bytes(&op.replacement_hex) {
-                    let s = op.offset as usize;
-                    if s + repl.len() <= raw.len() {
-                        raw[s..s + repl.len()].copy_from_slice(&repl);
-                        ok_any = true;
-                    }
-                }
-            }
-            if ok_any {
-                applied_region += 1;
-            }
-        }
-
-        // 4. 1G bugfix patches
-        for bf in bugfixes.iter().filter(|b| b.enabled && b.can_auto_patch) {
-            let mut ok_any = false;
-            for op in &bf.patch_ops {
-                if let Some(repl) = hex_to_bytes(&op.replacement_hex) {
-                    let s = op.offset as usize;
-                    if s + repl.len() <= raw.len() {
-                        raw[s..s + repl.len()].copy_from_slice(&repl);
-                        ok_any = true;
-                    }
-                }
-            }
-            if ok_any {
-                applied_bugs += 1;
-            }
-        }
-
-        // 5. Do not write an untouched duplicate ROM when zero requested edits could be applied!
-        let total_applied = patched_texts + patched_textures + patched_subtitles + applied_region + applied_bugs;
-        if total_applied == 0 {
-            let first_r = skipped_details.first().map(|d| d.reason.clone()).unwrap_or_else(|| "Ни одна из внесенных правок не подошла для прямой записи.".to_string());
-            let first_rec = skipped_details.first().map(|d| d.recommendation.clone()).unwrap_or_else(|| "Проверьте список пропущенных записей ниже, размер слотов, кодировку .TBL и структуру файла.".to_string());
-            return fail_result(
-                format!("Новый файл не создан: применено 0 из {requested_edits} правок. {first_r}"),
-                first_rec,
-                String::new(),
-                warnings,
-                skipped_details,
-            );
-        }
-
-        // 6. Automatic hardware checksum recalc
-        checksum_recalculated = recalc_rom_checksums(&ext_low, &mut raw);
-        if let Err(e) = fs::write(&final_output, &raw) {
-            return fail_result(
-                format!("Ошибка записи нового файла: {e}"),
-                "Убедитесь, что файл не открыт в эмуляторе, достаточно свободного места и есть права на запись в папку сборки.".to_string(),
-                clean_windows_path(&final_output),
-                warnings,
-                skipped_details,
-            );
-        }
-    } else {
-        // Directory project: mirror modified files into clean output folder (never touch original!)
-        let folder_name = source_path.file_name().unwrap_or_default().to_string_lossy();
-        final_output = out_dir.join(format!("{folder_name}_STORM_{safe_branch}"));
-        fs::create_dir_all(&final_output).map_err(|e| e.to_string())?;
-
-        // Export patched JSON overlay map per structured file + modified textures + generated SRT subtitles
-        let mut by_file: HashMap<String, Vec<(&StudioTextEntry, &String)>> = HashMap::new();
-        for entry in texts {
-            if let Some(tr) = text_overrides.get(&entry.id) {
-                by_file.entry(entry.source_file.clone()).or_default().push((entry, tr));
-            }
-        }
-        for (rel, pairs) in by_file {
-            let src_file = source_path.join(&rel);
-            let dst_file = final_output.join(&rel);
-            if let Some(p) = dst_file.parent() {
-                let _ = fs::create_dir_all(p);
-            }
-            if src_file.is_file() && rel.to_ascii_lowercase().ends_with(".json") {
-                if let Ok(txt) = read_text_bom_safe(&src_file) {
-                    let mut patched = txt;
-                    for (entry, tr) in &pairs {
-                        if !entry.original.is_empty() && patched.contains(&entry.original) {
-                            let esc_orig = serde_json::to_string(&entry.original).unwrap_or_default();
-                            let esc_tr = serde_json::to_string(tr).unwrap_or_default();
-                            patched = patched.replacen(&esc_orig, &esc_tr, 1);
-                            patched_texts += 1;
-                        }
-                    }
-                    let _ = fs::write(&dst_file, patched.as_bytes());
-                    continue;
-                }
-            }
-            let manifest = pairs
+            let manifest = ft
                 .iter()
-                .map(|(e, t)| serde_json::json!({"location": e.location, "original": e.original, "translation": t}))
+                .filter_map(|e| text_overrides.get(&e.id).map(|t| serde_json::json!({"location": e.location, "original": e.original, "translation": t})))
                 .collect::<Vec<_>>();
             patched_texts += manifest.len();
             let _ = fs::write(
@@ -3258,7 +3891,6 @@ pub fn build_patched_copy(
             );
         }
 
-        // Copy modified textures
         for tex in textures {
             if let Some(ed) = texture_overrides.get(&tex.id) {
                 let src_ed = Path::new(ed);
@@ -3267,24 +3899,27 @@ pub fn build_patched_copy(
                         .strip_prefix(source_path)
                         .unwrap_or_else(|_| Path::new(&tex.name));
                     let dst = final_output.join(rel);
-                    if let Some(p) = dst.parent() {
-                        let _ = fs::create_dir_all(p);
-                    }
-                    if fs::copy(src_ed, &dst).is_ok() {
-                        patched_textures += 1;
-                    }
+                    if let Some(p) = dst.parent() { let _ = fs::create_dir_all(p); }
+                    let ext_l = dst.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                    let orig_src = source_path.join(rel);
+                    let wrote = if matches!(ext_l.as_str(), "lbm" | "bbm" | "pcx") && orig_src.is_file() {
+                        fs::read(&orig_src).ok()
+                            .and_then(|ob| patch_standalone_image_bytes(&ext_l, &ob, src_ed))
+                            .map(|nb| fs::write(&dst, &nb).is_ok())
+                            .unwrap_or(false)
+                    } else {
+                        fs::copy(src_ed, &dst).is_ok()
+                    };
+                    if wrote { patched_textures += 1; }
                 }
             }
         }
 
-        // Write modified / newly created SRT subtitles
         for m in media {
             if let Some(cues) = subtitle_overrides.get(&m.id) {
                 let srt_name = Path::new(&m.name).with_extension("srt");
                 let dst = final_output.join("subtitles").join(srt_name);
-                if let Some(p) = dst.parent() {
-                    let _ = fs::create_dir_all(p);
-                }
+                if let Some(p) = dst.parent() { let _ = fs::create_dir_all(p); }
                 if fs::write(&dst, format_srt(cues).as_bytes()).is_ok() {
                     patched_subtitles += cues.len();
                 }
@@ -3292,10 +3927,11 @@ pub fn build_patched_copy(
         }
     }
 
-    let bytes = fs::read(&final_output).unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let sha256 = format!("{:x}", hasher.finalize());
+    let sha256 = if final_output.is_file() {
+        compute_file_sha256_streaming(&final_output)
+    } else {
+        String::new()
+    };
     let skipped_count = skipped_details.len();
     let (failure_reason, recommendation) = if skipped_count > 0 {
         let rec = skipped_details
@@ -3431,6 +4067,7 @@ print(json.dumps(res, ensure_ascii=False))
                 pointer_base: None,
                 pointer_be: false,
                 container_path: None,
+                review_state: String::new(),
             });
         }
     }
@@ -3529,6 +4166,7 @@ print(json.dumps(res, ensure_ascii=False))
                 pointer_base: None,
                 pointer_be: false,
                 container_path: None,
+                review_state: String::new(),
             });
         }
     }
@@ -4172,6 +4810,7 @@ mod tests {
             pointer_base: None,
             pointer_be: false,
             container_path: None,
+            review_state: String::new(),
         };
         validate_text_entry(&mut e, None);
         assert_eq!(e.status, "error");
@@ -4411,27 +5050,43 @@ intimidating effect of these spells.\n\
         assert!(r0.failure_reason.as_deref().unwrap_or("").contains("Нет внесенных правок"));
         assert!(r0.recommendation.is_some());
 
-        // 2. Archive protection -> exports manifest JSON, does not overwrite ZIP
+        // 2. Native ZIP archive repacking -> patches readme.txt inside a NEW .zip copy and leaves original untouched!
         let zpath = tmp.join("Game.zip");
         let f = fs::File::create(&zpath).unwrap();
         let mut zw = zip::ZipWriter::new(f);
-        zw.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("readme.txt", opts).unwrap();
         zw.write_all(b"Hello world").unwrap();
+        zw.start_file("cd/unchanged.bin", opts).unwrap();
+        zw.write_all(b"UNTOUCHED_DISC_TRACK_BYTES").unwrap();
         zw.finish().unwrap();
         let t_arc = vec![StudioTextEntry {
             id: "a1".to_string(), index: 1, source_file: "readme.txt".to_string(), location: "L1".to_string(),
             encoding: "UTF-8".to_string(), offset: None, max_bytes: None, original: "Hello world".to_string(),
             translation: "Привет мир".to_string(), context: "TXT".to_string(), status: "translated".to_string(),
             warnings: Vec::new(), byte_len: 19, pointer_offset: None, pointer_width: None, pointer_base: None,
-            pointer_be: false, container_path: None,
+            pointer_be: false, container_path: None, review_state: String::new(),
         }];
         let mut ov_arc = BTreeMap::new();
         ov_arc.insert("a1".to_string(), "Привет мир".to_string());
         let ra = build_patched_copy(&zpath, "main", &tmp.join("out_arc"), &t_arc, &ov_arc, &[], &BTreeMap::new(), &[], &BTreeMap::new(), &[], &[], None, None).unwrap();
-        assert!(!ra.success);
-        assert!(Path::new(&ra.output_path).is_file()); // manifest saved!
-        assert!(ra.failure_reason.as_deref().unwrap_or("").contains("ZIP"));
-        assert_eq!(ra.skipped_count, 1);
+        assert!(ra.success, "ZIP archive rebuild must succeed: {:?}", ra.failure_reason);
+        assert_eq!(ra.patched_texts, 1);
+        assert!(ra.output_path.ends_with(".zip"));
+        assert!(Path::new(&ra.output_path).is_file());
+        let diff = re_workbench::compute_hex_or_archive_diff(&zpath, Path::new(&ra.output_path), 20).unwrap();
+        assert!(diff.is_archive);
+        assert!(diff.archive_changes.iter().any(|c| c.path == "readme.txt" && c.status == "modified"));
+        assert!(!diff.archive_changes.iter().any(|c| c.path == "cd/unchanged.bin"));
+
+        // 2b. Optical disc .ISO protection -> exports manifest JSON, does not overwrite ISO
+        let iso_p = tmp.join("Disc.iso");
+        fs::write(&iso_p, vec![0u8; 2048]).unwrap();
+        let ri = build_patched_copy(&iso_p, "main", &tmp.join("out_iso"), &t_arc, &ov_arc, &[], &BTreeMap::new(), &[], &BTreeMap::new(), &[], &[], None, None).unwrap();
+        assert!(!ri.success);
+        assert!(Path::new(&ri.output_path).is_file());
+        assert!(ri.failure_reason.as_deref().unwrap_or("").contains("ISO"));
+        assert_eq!(ri.skipped_count, 1);
 
         // 3. Compressed VRC7 slot + fixed-slot overflow -> 0 applied, no untouched duplicate ROM created
         let t_bin = vec![
@@ -4440,14 +5095,14 @@ intimidating effect of these spells.\n\
                 encoding: "VRC7-JP".to_string(), offset: Some(16), max_bytes: None, original: "テスト".to_string(),
                 translation: "Тест".to_string(), context: "DIALOG".to_string(), status: "translated".to_string(),
                 warnings: Vec::new(), byte_len: 4, pointer_offset: None, pointer_width: None, pointer_base: None,
-                pointer_be: false, container_path: None,
+                pointer_be: false, container_path: None, review_state: String::new(),
             },
             StudioTextEntry {
                 id: "f1".to_string(), index: 2, source_file: "Demo.nes".to_string(), location: "0x20".to_string(),
                 encoding: "ASCII".to_string(), offset: Some(32), max_bytes: Some(4), original: "TEST".to_string(),
                 translation: "TOO_LONG_STRING".to_string(), context: "UI".to_string(), status: "error".to_string(),
                 warnings: Vec::new(), byte_len: 15, pointer_offset: None, pointer_width: None, pointer_base: None,
-                pointer_be: false, container_path: None,
+                pointer_be: false, container_path: None, review_state: String::new(),
             },
         ];
         let mut ov_bin = BTreeMap::new();
@@ -4459,6 +5114,64 @@ intimidating effect of these spells.\n\
         assert!(rb.output_path.is_empty());
         assert!(rb.skipped_details.iter().any(|d| d.reason.contains("VRC7 6-bit")));
         assert!(rb.skipped_details.iter().any(|d| d.reason.contains("15 > 4")));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn msdos_zip_end_to_end_repack_preserves_disc_and_patches_xld_and_txt() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join(format!("storm_dos_repack_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let zpath = tmp.join("AlbionMini.zip");
+
+        let mut xld = Vec::new();
+        xld.extend_from_slice(b"XLD0I\0");
+        xld.extend_from_slice(&1u16.to_le_bytes());
+        xld.extend_from_slice(&(0x3ACu32).to_le_bytes());
+        let mut ch = vec![0u8; 0x3AC];
+        ch[0x112..0x118].copy_from_slice(b"Rainer");
+        xld.extend_from_slice(&ch);
+
+        let readme = b"To successfully use these spells you\r\nshould know two things.\r\n";
+        let big_disc = vec![0xA5u8; 4096];
+        let f = fs::File::create(&zpath).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("albion/Albion.exo", opts).unwrap();
+        zw.start_file("albion/XLDLIBS/PRTCHAR0.XLD", opts).unwrap();
+        zw.write_all(&xld).unwrap();
+        zw.start_file("albion/README.TXT", opts).unwrap();
+        zw.write_all(readme).unwrap();
+        zw.start_file("albion/cd/track01.bin", opts).unwrap();
+        zw.write_all(&big_disc).unwrap();
+        zw.finish().unwrap();
+
+        let dec = deconstruct_game(&zpath, &tmp.join("cache"), None, None, "python");
+        assert_eq!(dec.platform, "MS-DOS");
+        let rainer = dec.texts.iter().find(|t| t.original == "Rainer").unwrap();
+        let para = dec.texts.iter().find(|t| t.source_file == "albion/README.TXT").unwrap();
+        let mut ov = BTreeMap::new();
+        ov.insert(rainer.id.clone(), "Райнер".to_string());
+        ov.insert(para.id.clone(), "Чтобы использовать эти заклинания, нужно знать две вещи.".to_string());
+
+        let built = build_patched_copy(
+            &zpath, "ru_dos", &tmp.join("out"), &dec.texts, &ov,
+            &dec.textures, &BTreeMap::new(), &dec.media, &BTreeMap::new(),
+            &dec.region_protections, &dec.original_bugs, None, dec.re_report.as_ref(),
+        ).unwrap();
+        assert!(built.success, "DOS ZIP build failed: {:?}", built.failure_reason);
+        assert_eq!(built.patched_texts, 2);
+        assert!(built.output_path.ends_with(".zip"));
+
+        let dec2 = deconstruct_game(Path::new(&built.output_path), &tmp.join("cache2"), None, None, "python");
+        assert!(dec2.texts.iter().any(|t| t.original == "Райнер"), "XLD Russian name missing after repack!");
+        assert!(dec2.texts.iter().any(|t| t.original.contains("Чтобы использовать")), "README Russian text missing after repack!");
+        let diff = re_workbench::compute_hex_or_archive_diff(&zpath, Path::new(&built.output_path), 20).unwrap();
+        assert!(diff.archive_changes.iter().any(|c| c.path == "albion/XLDLIBS/PRTCHAR0.XLD" && c.status == "modified"));
+        assert!(diff.archive_changes.iter().any(|c| c.path == "albion/README.TXT" && c.status == "modified"));
+        assert!(!diff.archive_changes.iter().any(|c| c.path == "albion/cd/track01.bin"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

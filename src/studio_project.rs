@@ -6,9 +6,10 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::cat_engine;
 use crate::deconstructor::{validate_text_entry, validate_subtitle_cue, TblMap};
 use crate::models::{
-    BranchSummary, GameTechnicalDossier, OriginalBugFinding, ProjectCommit, ReAnalysisReport,
+    BranchSummary, GameTechnicalDossier, GlossaryTerm, OriginalBugFinding, ProjectCommit, ReAnalysisReport,
     RegionProtectionFinding, StudioBuildResult, StudioMediaEntry, StudioProjectView, StudioStats,
     StudioTextEntry, StudioTextureEntry, SubtitleCue,
 };
@@ -24,6 +25,10 @@ pub struct BranchData {
     pub subtitle_overrides: BTreeMap<String, Vec<SubtitleCue>>,
     pub enabled_region_patches: HashSet<String>,
     pub enabled_bugfixes: HashSet<String>,
+    #[serde(default)]
+    pub approved_ids: HashSet<String>,
+    #[serde(default)]
+    pub review_ids: HashSet<String>,
     pub commits: Vec<CommitSnapshot>,
 }
 
@@ -35,6 +40,10 @@ pub struct CommitSnapshot {
     pub subtitle_overrides: BTreeMap<String, Vec<SubtitleCue>>,
     pub enabled_region_patches: HashSet<String>,
     pub enabled_bugfixes: HashSet<String>,
+    #[serde(default)]
+    pub approved_ids: HashSet<String>,
+    #[serde(default)]
+    pub review_ids: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +94,8 @@ pub struct StudioRuntime {
     pub base_translations: HashMap<String, String>,
     pub base_cues: HashMap<String, Vec<SubtitleCue>>,
     pub dossier: Option<GameTechnicalDossier>,
+    pub glossary: Vec<GlossaryTerm>,
+    pub tm_total_entries: usize,
 }
 
 pub fn project_id_for_path(source_path: &Path) -> String {
@@ -140,6 +151,8 @@ impl StudioRuntime {
             .iter()
             .map(|m| (m.id.clone(), m.cues.clone()))
             .collect();
+        let glossary = cat_engine::load_glossary(&project_dir, source_path);
+        let tm_total_entries = cat_engine::TranslationMemory::load().entries.len();
         let mut rt = Self {
             project_dir,
             persisted,
@@ -162,6 +175,8 @@ impl StudioRuntime {
             base_translations,
             base_cues,
             dossier: None,
+            glossary,
+            tm_total_entries,
         };
         if custom_tbl_path.is_some() {
             rt.persisted.custom_tbl_path = custom_tbl_path;
@@ -224,7 +239,15 @@ impl StudioRuntime {
             } else {
                 t.translation = self.base_translations.get(&t.id).cloned().unwrap_or_default();
             }
+            t.review_state = if br.approved_ids.contains(&t.id) {
+                "approved".to_string()
+            } else if br.review_ids.contains(&t.id) {
+                "review".to_string()
+            } else {
+                String::new()
+            };
             validate_text_entry(t, tbl.as_ref());
+            cat_engine::validate_cat_rules(t, &self.glossary);
         }
         for tx in &mut self.textures {
             if let Some(ov) = br.texture_overrides.get(&tx.id) {
@@ -285,6 +308,7 @@ impl StudioRuntime {
         if let Some(entry) = self.texts.iter_mut().find(|e| e.id == id) {
             entry.translation = new_val;
             validate_text_entry(entry, tbl.as_ref());
+            cat_engine::validate_cat_rules(entry, &self.glossary);
         }
         self.push_undo(UndoAction::EditText { id: id.to_string(), prev, next });
         self.save();
@@ -314,6 +338,7 @@ impl StudioRuntime {
             if let Some(entry) = self.texts.iter_mut().find(|e| &e.id == id) {
                 entry.translation = new_val.clone();
                 validate_text_entry(entry, tbl.as_ref());
+                cat_engine::validate_cat_rules(entry, &self.glossary);
             }
             changes.push((id.clone(), prev, next.clone()));
         }
@@ -346,6 +371,7 @@ impl StudioRuntime {
             if let Some(entry) = self.texts.iter_mut().find(|e| &e.id == id) {
                 entry.translation = clean;
                 validate_text_entry(entry, tbl.as_ref());
+                cat_engine::validate_cat_rules(entry, &self.glossary);
             }
             changes.push((id.clone(), prev, next));
         }
@@ -358,17 +384,85 @@ impl StudioRuntime {
     }
 
     pub fn batch_replace(&mut self, find: &str, replace_with: &str) -> usize {
+        self.batch_replace_advanced(find, replace_with, false, true, false, "both").unwrap_or(0)
+    }
+
+    fn build_search_regex(find: &str, use_regex: bool, case_sensitive: bool, whole_word: bool) -> Result<regex::Regex, String> {
+        let core = if use_regex {
+            find.to_string()
+        } else {
+            regex::escape(find)
+        };
+        let pat = if whole_word {
+            format!(r"\b(?:{core})\b")
+        } else {
+            core
+        };
+        let full = if case_sensitive { pat } else { format!("(?i){pat}") };
+        regex::Regex::new(&full).map_err(|e| format!("Некорректное регулярное выражение: {e}"))
+    }
+
+    pub fn preview_replace_count(
+        &self,
+        find: &str,
+        use_regex: bool,
+        case_sensitive: bool,
+        whole_word: bool,
+        scope: &str,
+    ) -> Result<usize, String> {
         if find.is_empty() {
-            return 0;
+            return Ok(0);
         }
+        let re = Self::build_search_regex(find, use_regex, case_sensitive, whole_word)?;
+        let count = self
+            .texts
+            .iter()
+            .filter(|e| {
+                let src = match scope {
+                    "original" => &e.original,
+                    "translation" => &e.translation,
+                    _ => if e.translation.is_empty() { &e.original } else { &e.translation },
+                };
+                !src.is_empty() && re.is_match(src)
+            })
+            .count();
+        Ok(count)
+    }
+
+    pub fn batch_replace_advanced(
+        &mut self,
+        find: &str,
+        replace_with: &str,
+        use_regex: bool,
+        case_sensitive: bool,
+        whole_word: bool,
+        scope: &str,
+    ) -> Result<usize, String> {
+        if find.is_empty() {
+            return Ok(0);
+        }
+        let re = Self::build_search_regex(find, use_regex, case_sensitive, whole_word)?;
         let mut changes = Vec::new();
         let ids: Vec<(String, String)> = self
             .texts
             .iter()
             .filter_map(|e| {
-                let src = if e.translation.is_empty() { &e.original } else { &e.translation };
-                if src.contains(find) {
-                    Some((e.id.clone(), src.replace(find, replace_with)))
+                let src = match scope {
+                    "original" => &e.original,
+                    "translation" => &e.translation,
+                    _ => if e.translation.is_empty() { &e.original } else { &e.translation },
+                };
+                if src.is_empty() || !re.is_match(src) {
+                    return None;
+                }
+                let replaced = if use_regex {
+                    re.replace_all(src, replace_with).into_owned()
+                } else {
+                    re.replace_all(src, regex::NoExpand(replace_with)).into_owned()
+                };
+                let clean = crate::models::sanitize_no_emdash(&replaced);
+                if clean != e.translation {
+                    Some((e.id.clone(), clean))
                 } else {
                     None
                 }
@@ -381,6 +475,7 @@ impl StudioRuntime {
             if let Some(entry) = self.texts.iter_mut().find(|e| e.id == id) {
                 entry.translation = next_s.clone();
                 validate_text_entry(entry, tbl.as_ref());
+                cat_engine::validate_cat_rules(entry, &self.glossary);
             }
             changes.push((id, prev, Some(next_s)));
         }
@@ -389,7 +484,77 @@ impl StudioRuntime {
             self.push_undo(UndoAction::BatchText { changes });
             self.save();
         }
-        n
+        Ok(n)
+    }
+
+    pub fn set_review_state(&mut self, id: &str, state: &str) {
+        let br = self.active_branch_mut();
+        match state {
+            "approved" => {
+                br.approved_ids.insert(id.to_string());
+                br.review_ids.remove(id);
+            }
+            "review" => {
+                br.review_ids.insert(id.to_string());
+                br.approved_ids.remove(id);
+            }
+            _ => {
+                br.approved_ids.remove(id);
+                br.review_ids.remove(id);
+            }
+        }
+        if let Some(e) = self.texts.iter_mut().find(|x| x.id == id) {
+            e.review_state = if matches!(state, "approved" | "review") {
+                state.to_string()
+            } else {
+                String::new()
+            };
+        }
+        self.save();
+    }
+
+    pub fn upsert_glossary_term(&mut self, term: GlossaryTerm) {
+        if term.source.trim().is_empty() {
+            return;
+        }
+        if let Some(existing) = self.glossary.iter_mut().find(|t| t.id == term.id || t.source.eq_ignore_ascii_case(&term.source)) {
+            existing.source = term.source.trim().to_string();
+            existing.target = crate::models::sanitize_no_emdash(term.target.trim());
+            existing.note = crate::models::sanitize_no_emdash(term.note.trim());
+            existing.case_sensitive = term.case_sensitive;
+            existing.do_not_translate = term.do_not_translate;
+        } else {
+            let mut nt = term;
+            nt.source = nt.source.trim().to_string();
+            nt.target = crate::models::sanitize_no_emdash(nt.target.trim());
+            nt.note = crate::models::sanitize_no_emdash(nt.note.trim());
+            if nt.id.is_empty() {
+                nt.id = format!("g_{}", Local::now().timestamp_millis());
+            }
+            self.glossary.push(nt);
+        }
+        self.save_glossary();
+        self.apply_active_branch_state();
+    }
+
+    pub fn delete_glossary_term(&mut self, id: &str) {
+        self.glossary.retain(|t| t.id != id);
+        self.save_glossary();
+        self.apply_active_branch_state();
+    }
+
+    pub fn save_glossary(&self) {
+        cat_engine::save_glossary(&self.project_dir, &self.glossary);
+    }
+
+    pub fn apply_pseudo_localization(&mut self, target_ids: &[String]) -> usize {
+        let updates: Vec<(String, String)> = self
+            .texts
+            .iter()
+            .filter(|t| target_ids.is_empty() || target_ids.iter().any(|id| id == &t.id))
+            .map(|t| (t.id.clone(), cat_engine::pseudo_localize_string(&t.original, t.max_bytes)))
+            .collect();
+        self.apply_translations_batch(&updates)
     }
 
     pub fn sanitize_all_texts(&mut self) -> usize {
@@ -418,6 +583,7 @@ impl StudioRuntime {
             if let Some(e) = self.texts.iter_mut().find(|x| x.id == id) {
                 e.translation = next_s.clone();
                 validate_text_entry(e, tbl.as_ref());
+                cat_engine::validate_cat_rules(e, &self.glossary);
             }
             changes.push((id, prev, Some(next_s)));
         }
@@ -509,6 +675,7 @@ impl StudioRuntime {
                 if let Some(e) = self.texts.iter_mut().find(|x| &x.id == id) {
                     e.translation = target.clone().unwrap_or_default();
                     validate_text_entry(e, tbl.as_ref());
+                    cat_engine::validate_cat_rules(e, &self.glossary);
                 }
             }
             UndoAction::BatchText { changes } => {
@@ -521,6 +688,7 @@ impl StudioRuntime {
                     if let Some(e) = self.texts.iter_mut().find(|x| &x.id == id) {
                         e.translation = target.clone().unwrap_or_default();
                         validate_text_entry(e, tbl.as_ref());
+                        cat_engine::validate_cat_rules(e, &self.glossary);
                     }
                 }
             }
@@ -642,6 +810,12 @@ impl StudioRuntime {
         for b in src.enabled_bugfixes {
             dst.enabled_bugfixes.insert(b);
         }
+        for a in src.approved_ids {
+            dst.approved_ids.insert(a);
+        }
+        for rv in src.review_ids {
+            dst.review_ids.insert(rv);
+        }
         self.apply_active_branch_state();
         self.save();
         Ok(count)
@@ -665,6 +839,8 @@ impl StudioRuntime {
             subtitle_overrides: br.subtitle_overrides,
             enabled_region_patches: br.enabled_region_patches,
             enabled_bugfixes: br.enabled_bugfixes,
+            approved_ids: br.approved_ids,
+            review_ids: br.review_ids,
         };
         self.active_branch_mut().commits.insert(0, snap);
         self.save();
@@ -685,6 +861,8 @@ impl StudioRuntime {
         br.subtitle_overrides = snap.subtitle_overrides;
         br.enabled_region_patches = snap.enabled_region_patches;
         br.enabled_bugfixes = snap.enabled_bugfixes;
+        br.approved_ids = snap.approved_ids;
+        br.review_ids = snap.review_ids;
         self.apply_active_branch_state();
         self.save();
         Ok(())
@@ -712,6 +890,8 @@ impl StudioRuntime {
             .iter()
             .map(|c| c.meta.clone())
             .collect();
+        let cat_qa = cat_engine::compute_cat_qa_summary(&self.texts, &self.glossary);
+        let inc_ids = cat_engine::count_inconsistent_ids(&self.texts);
         let stats = StudioStats {
             total_texts: self.texts.len(),
             translated_texts: self.texts.iter().filter(|t| !t.translation.trim().is_empty()).count(),
@@ -720,6 +900,9 @@ impl StudioRuntime {
             total_media: self.media.len(),
             region_count: self.region_protections.len(),
             bugs_count: self.original_bugs.len(),
+            approved_texts: cat_qa.approved_count,
+            review_texts: cat_qa.review_count,
+            inconsistent_texts: inc_ids.len(),
         };
         StudioProjectView {
             project_id: self.persisted.project_id.clone(),
@@ -749,6 +932,9 @@ impl StudioRuntime {
             status_text: self.status_text.clone(),
             stats,
             dossier: self.dossier.clone(),
+            glossary: self.glossary.clone(),
+            tm_total_entries: self.tm_total_entries,
+            cat_qa: Some(cat_qa),
         }
     }
 }
@@ -783,6 +969,7 @@ mod tests {
             pointer_base: None,
             pointer_be: false,
             container_path: None,
+            review_state: String::new(),
         }];
         let mut rt = StudioRuntime::load_or_create(&src, "Demo".to_string(), "NES".to_string(), "ROM / Console".to_string(), None, "auto".to_string(), None, true, None, texts, Vec::new(), Vec::new(), Vec::new(), Vec::new());
         rt.edit_text("t1", "Привет".to_string());
@@ -846,6 +1033,7 @@ mod tests {
             pointer_base: None,
             pointer_be: false,
             container_path: None,
+            review_state: String::new(),
         };
         let texts = vec![
             make_entry("s1", 1),

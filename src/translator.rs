@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::models::{sanitize_no_emdash, AppSettings, StudioTextEntry};
+use crate::models::{sanitize_no_emdash, AppSettings, StudioTextEntry, SubtitleCue};
 use crate::storage::read_text_bom_safe;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,6 +280,7 @@ fn build_llm_prompts(
     tgt_lang: &str,
     glossary: &[&(String, String)],
     respect_bytes: bool,
+    custom_prompt: &str,
 ) -> (String, String) {
     let mut sys = format!(
         "You are a senior literary game localization editor working under STORM standards.\n\
@@ -294,6 +295,10 @@ fn build_llm_prompts(
         lang_name(src_lang),
         lang_name(tgt_lang)
     );
+    if !custom_prompt.trim().is_empty() {
+        sys.push_str("\nStyle / Tone Instructions:\n");
+        sys.push_str(custom_prompt.trim());
+    }
     if !glossary.is_empty() {
         sys.push_str("\nGlossary (strictly follow):\n");
         for (k, v) in glossary {
@@ -445,7 +450,7 @@ fn winhttp_request(
     };
 
     let pu = parse_url(url)?;
-    let agent = to_wide("STORM-TG-AGENT/2.3.0");
+    let agent = to_wide("STORM-TG-AGENT/2.5.0");
     let host_w = to_wide(&pu.host);
     let method_w = to_wide(method);
     let path_w = to_wide(&pu.path_and_query);
@@ -555,13 +560,14 @@ fn translate_chunk_with_engine(
     tgt_lang: &str,
     glossary: &[&(String, String)],
     respect_bytes: bool,
+    custom_prompt: &str,
 ) -> Result<Vec<(String, String)>, String> {
     match engine.provider.as_str() {
         "gemini" => {
             if engine.api_key.is_empty() {
                 return Err("Gemini API key missing (configure in Settings or GEMINI_API_KEY)".to_string());
             }
-            let (sys, user) = build_llm_prompts(items, src_lang, tgt_lang, glossary, respect_bytes);
+            let (sys, user) = build_llm_prompts(items, src_lang, tgt_lang, glossary, respect_bytes, custom_prompt);
             let url = format!(
                 "{}/v1beta/models/{}:generateContent",
                 engine.endpoint.trim_end_matches('/'),
@@ -593,7 +599,7 @@ fn translate_chunk_with_engine(
             if engine.api_key.is_empty() {
                 return Err("Claude API key missing (configure in Settings or ANTHROPIC_API_KEY)".to_string());
             }
-            let (sys, user) = build_llm_prompts(items, src_lang, tgt_lang, glossary, respect_bytes);
+            let (sys, user) = build_llm_prompts(items, src_lang, tgt_lang, glossary, respect_bytes, custom_prompt);
             let url = format!("{}/v1/messages", engine.endpoint.trim_end_matches('/'));
             let body = json!({
                 "model": engine.model,
@@ -627,7 +633,7 @@ fn translate_chunk_with_engine(
             if engine.provider != "local_llm" && engine.api_key.is_empty() {
                 return Err(format!("{} API key missing (configure in Settings)", engine.label));
             }
-            let (sys, user) = build_llm_prompts(items, src_lang, tgt_lang, glossary, respect_bytes);
+            let (sys, user) = build_llm_prompts(items, src_lang, tgt_lang, glossary, respect_bytes, custom_prompt);
             let mut body_val = json!({
                 "model": engine.model,
                 "temperature": 0.2,
@@ -747,6 +753,8 @@ pub fn translate_batch<F>(
     items: &[TranslateRequestItem],
     src_override: Option<&str>,
     tgt_override: Option<&str>,
+    extra_glossary: &[(String, String)],
+    tm: Option<&crate::cat_engine::TranslationMemory>,
     cancel: &AtomicBool,
     mut on_progress: F,
 ) -> TranslateBatchResult
@@ -760,11 +768,16 @@ where
     let tgt_lang = tgt_override
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(settings.translator_target_lang.as_str());
-    let glossary = if settings.translator_use_glossary {
-        load_project_glossary(source_path)
-    } else {
-        Vec::new()
-    };
+
+    let mut glossary: Vec<(String, String)> = Vec::new();
+    if settings.translator_use_glossary {
+        glossary.extend_from_slice(extra_glossary);
+        for (k, v) in load_project_glossary(source_path) {
+            if !glossary.iter().any(|(ek, _)| ek.eq_ignore_ascii_case(&k)) {
+                glossary.push((k, v));
+            }
+        }
+    }
 
     let chunk_size = match engine.provider.as_str() {
         "deepl" => 20usize,
@@ -774,18 +787,46 @@ where
 
     let total = items.len();
     let mut updates = Vec::new();
+    let mut pending: Vec<TranslateRequestItem> = Vec::new();
+    let mut tm_hits = 0usize;
+    for it in items {
+        if settings.translator_use_tm {
+            if let Some(hit) = tm.and_then(|t| t.exact_match(&it.original)) {
+                let clean = sanitize_translation(&it.original, &hit);
+                if !clean.is_empty() {
+                    updates.push((it.id.clone(), clean));
+                    tm_hits += 1;
+                    continue;
+                }
+            }
+        }
+        pending.push(it.clone());
+    }
+
     let mut failed_count = 0usize;
     let mut last_error: Option<String> = None;
-    let mut done = 0usize;
-    let eng_label = format!("{} ({})", engine.label, engine.model);
+    let mut done = tm_hits;
+    let eng_label = if tm_hits > 0 {
+        format!("{} ({}) + TM:{tm_hits}", engine.label, engine.model)
+    } else {
+        format!("{} ({})", engine.label, engine.model)
+    };
 
-    on_progress(0, total, &eng_label);
-    for chunk in items.chunks(chunk_size) {
+    on_progress(done, total, &eng_label);
+    for chunk in pending.chunks(chunk_size) {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
         let gloss_refs = filter_glossary_for_batch(&glossary, chunk);
-        match translate_chunk_with_engine(&engine, chunk, src_lang, tgt_lang, &gloss_refs, settings.translator_respect_bytes) {
+        match translate_chunk_with_engine(
+            &engine,
+            chunk,
+            src_lang,
+            tgt_lang,
+            &gloss_refs,
+            settings.translator_respect_bytes,
+            &settings.translator_custom_prompt,
+        ) {
             Ok(pairs) => {
                 for (id, raw_tr) in pairs {
                     let orig = chunk.iter().find(|x| x.id == id).map(|x| x.original.as_str()).unwrap_or("");
@@ -813,6 +854,44 @@ where
     }
 }
 
+pub fn translate_subtitle_cues(
+    settings: &AppSettings,
+    source_path: &Path,
+    cues: &[SubtitleCue],
+    extra_glossary: &[(String, String)],
+    tm: Option<&crate::cat_engine::TranslationMemory>,
+    cancel: &AtomicBool,
+) -> (Vec<SubtitleCue>, usize, String, Option<String>) {
+    let items: Vec<TranslateRequestItem> = cues
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.original.trim().is_empty())
+        .map(|(i, c)| TranslateRequestItem {
+            id: format!("cue_{i}"),
+            original: c.original.clone(),
+            context: "SUBTITLE".to_string(),
+            prev_line: if i > 0 { cues[i - 1].original.clone() } else { String::new() },
+            next_line: cues.get(i + 1).map(|x| x.original.clone()).unwrap_or_default(),
+            max_bytes: None,
+        })
+        .collect();
+    if items.is_empty() {
+        return (cues.to_vec(), 0, "Empty".to_string(), None);
+    }
+    let res = translate_batch(settings, source_path, &items, None, None, extra_glossary, tm, cancel, |_, _, _| {});
+    let mut out = cues.to_vec();
+    let mut applied = 0usize;
+    for (id, tr) in res.updates {
+        if let Some(idx) = id.strip_prefix("cue_").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(c) = out.get_mut(idx) {
+                c.translation = tr;
+                applied += 1;
+            }
+        }
+    }
+    (out, applied, res.engine_label, res.last_error)
+}
+
 pub fn test_translator_connection(settings: &AppSettings) -> Result<String, String> {
     let eng = resolve_engine(settings);
     let item = TranslateRequestItem {
@@ -831,6 +910,7 @@ pub fn test_translator_connection(settings: &AppSettings) -> Result<String, Stri
         if settings.translator_target_lang.trim().is_empty() { "ru" } else { &settings.translator_target_lang },
         &[],
         true,
+        &settings.translator_custom_prompt,
     )?;
     let ms = t0.elapsed().as_millis();
     let sample = res
@@ -871,7 +951,7 @@ mod tests {
             next_line: String::new(),
             max_bytes: Some(0),
         };
-        let (_, user_json) = build_llm_prompts(&[zero_item], "en", "ru", &[], true);
+        let (_, user_json) = build_llm_prompts(&[zero_item], "en", "ru", &[], true, "Use formal tone");
         assert!(!user_json.contains("max_bytes"));
     }
 

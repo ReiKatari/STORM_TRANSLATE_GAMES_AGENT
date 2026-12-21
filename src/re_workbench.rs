@@ -13,9 +13,9 @@ use serde_json::{json, Value};
 
 use crate::deconstructor::TblMap;
 use crate::models::{
-    clean_windows_path, BankEntropyInfo, FreeSpaceRegion, HexInspectResult, PointerTableInfo,
-    ReAnalysisReport, StudioTextEntry, StudioTextureEntry,
-    TblAuditReport, VirtualFileEntry,
+    clean_windows_path, ArchiveDiffEntry, BankEntropyInfo, BuildSkipDetail, FreeSpaceRegion,
+    HexDiffHunk, HexDiffReport, HexInspectResult, PointerTableInfo, ReAnalysisReport,
+    StudioTextEntry, StudioTextureEntry, TblAuditReport, VirtualFileEntry,
 };
 use crate::rom_engines::{
     decompress_yaz0, is_plausible_game_text, parse_nes_header, parse_snes_header,
@@ -58,6 +58,13 @@ pub fn encode_with_encoding_rs(s: &str, enc: &str) -> Vec<u8> {
         "CP1251" | "WINDOWS-1251" => WINDOWS_1251.encode(s).0.into_owned(),
         "CP1252" | "WINDOWS-1252" => WINDOWS_1252.encode(s).0.into_owned(),
         "CP866" | "IBM866" => IBM866.encode(s).0.into_owned(),
+        "CP850" => {
+            if s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) {
+                encode_cp866_ext(s)
+            } else {
+                s.as_bytes().to_vec()
+            }
+        }
         "CP866-EXT" | "CP866_EXT" => encode_cp866_ext(s),
         "KOI8-R" | "KOI8R" => KOI8_R.encode(s).0.into_owned(),
         "UTF-16LE" | "UTF16LE" => s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect(),
@@ -187,6 +194,7 @@ fn push_re_text(
         pointer_base,
         pointer_be,
         container_path,
+        review_state: String::new(),
     });
 }
 
@@ -1394,7 +1402,7 @@ pub fn extract_bluebyte_xld(raw: &[u8], fname: &str, limit: usize) -> Option<(St
                 if noff + 16 <= chunk.len() {
                     let nb = &chunk[noff..noff + 16];
                     let end = nb.iter().position(|&b| b == 0).unwrap_or(nb.len());
-                    if end >= 2 && nb[..end].iter().all(|&b| (0x20..=0x7E).contains(&b) || b >= 0xC0) {
+                    if end >= 2 && nb[..end].iter().all(|&b| (0x20..=0x7E).contains(&b) || (0x80..=0xF7).contains(&b)) {
                         let (_, dec) = decode_dos_cyr_auto(&nb[..end]);
                         let clean = dec.trim().to_string();
                         if clean.chars().any(|c| c.is_alphabetic()) {
@@ -1403,7 +1411,7 @@ pub fn extract_bluebyte_xld(raw: &[u8], fname: &str, limit: usize) -> Option<(St
                                 &mut seen,
                                 fname,
                                 format!("XLD#{i:03}:{lbl}"),
-                                "CP850",
+                                "CP866",
                                 Some((off + noff) as u64),
                                 Some(16),
                                 clean,
@@ -3541,6 +3549,800 @@ pub fn build_bps_patch(orig: &[u8], patched: &[u8]) -> Vec<u8> {
     out
 }
 
+// =========================================================================
+// 8b. Lossless DOS Container Repackers (XLD / Westwood PAK / IFF PBM / PCX)
+// =========================================================================
+
+fn encode_dos_str(encoding: &str, s: &str, tbl: Option<&TblMap>) -> Vec<u8> {
+    let up = encoding.trim().to_ascii_uppercase();
+    match up.as_str() {
+        "TBL" => tbl.map(|t| t.encode(s)).unwrap_or_else(|| encode_cp866_ext(s)),
+        "CP1251" | "WINDOWS-1251" => WINDOWS_1251.encode(s).0.into_owned(),
+        "CP1252" | "WINDOWS-1252" => WINDOWS_1252.encode(s).0.into_owned(),
+        "UTF-8" | "UTF8" => {
+            if s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) {
+                encode_cp866_ext(s)
+            } else {
+                s.as_bytes().to_vec()
+            }
+        }
+        _ => encode_cp866_ext(s),
+    }
+}
+
+pub fn repack_bluebyte_xld(
+    orig: &[u8],
+    texts: &[StudioTextEntry],
+    overrides: &BTreeMap<String, String>,
+    tbl: Option<&TblMap>,
+) -> Option<(Vec<u8>, usize, Vec<BuildSkipDetail>)> {
+    if orig.len() < 8 || &orig[0..6] != b"XLD0I\0" {
+        return None;
+    }
+    let cnt = r16le(orig, 6)? as usize;
+    if cnt == 0 || cnt > 4096 || 8 + cnt * 4 > orig.len() {
+        return None;
+    }
+    let mut chunks: Vec<Vec<u8>> = Vec::with_capacity(cnt);
+    let mut off = 8 + cnt * 4;
+    for i in 0..cnt {
+        let sz = r32le(orig, 8 + i * 4).unwrap_or(0) as usize;
+        if off.saturating_add(sz) > orig.len() {
+            return None;
+        }
+        chunks.push(orig[off..off + sz].to_vec());
+        off += sz;
+    }
+    // Map original chunk offsets to chunk index
+    let mut chunk_starts = Vec::with_capacity(cnt);
+    let mut cur = 8 + cnt * 4;
+    for c in &chunks {
+        chunk_starts.push((cur, c.len()));
+        cur += c.len();
+    }
+    let mut edits_by_chunk: BTreeMap<usize, Vec<(usize, usize, Vec<u8>, &StudioTextEntry)>> = BTreeMap::new();
+    let mut skipped = Vec::new();
+    let mut applied = 0usize;
+    for e in texts {
+        let Some(tr) = overrides.get(&e.id) else { continue };
+        if tr.trim().is_empty() {
+            continue;
+        }
+        let Some(abs_off) = e.offset.map(|o| o as usize) else { continue };
+        let Some(max_b) = e.max_bytes.filter(|&m| m > 0) else { continue };
+        let enc = encode_dos_str(&e.encoding, tr, tbl);
+        let mut found_ci = None;
+        for (ci, (cs, cl)) in chunk_starts.iter().enumerate() {
+            if abs_off >= *cs && abs_off + max_b <= cs + cl {
+                found_ci = Some((ci, abs_off - cs));
+                break;
+            }
+        }
+        let Some((ci, rel)) = found_ci else {
+            skipped.push(BuildSkipDetail {
+                index: e.index,
+                location: e.location.clone(),
+                reason: "Смещение не попадает ни в один подфайл XLD".to_string(),
+                recommendation: "Проверьте исходный файл XLD.".to_string(),
+                byte_len: enc.len(),
+                max_bytes: max_b,
+            });
+            continue;
+        };
+        edits_by_chunk.entry(ci).or_default().push((rel, max_b, enc, e));
+    }
+    for (ci, mut edits) in edits_by_chunk {
+        let chunk = &mut chunks[ci];
+        let is_char_rec = chunk.len() == 0x3AC;
+        // Check if chunk looks like an Albion text script ([NNNN] blocks or high printable ratio)
+        let printable = chunk.iter().filter(|&&b| (0x20..=0x7E).contains(&b) || b == 0 || b == 0x0A || b == 0x0D).count();
+        let is_resizable_text = !is_char_rec && !chunk.is_empty() && printable * 10 >= chunk.len() * 8;
+        // Sort descending by offset so dynamic replacements don't shift earlier offsets
+        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        for (rel, max_b, enc, entry) in edits {
+            if rel + max_b > chunk.len() {
+                continue;
+            }
+            if enc.len() <= max_b {
+                chunk[rel..rel + enc.len()].copy_from_slice(&enc);
+                for b in &mut chunk[rel + enc.len()..rel + max_b] {
+                    *b = 0;
+                }
+                applied += 1;
+            } else if is_resizable_text {
+                chunk.splice(rel..rel + max_b, enc);
+                applied += 1;
+            } else {
+                skipped.push(BuildSkipDetail {
+                    index: entry.index,
+                    location: entry.location.clone(),
+                    reason: format!("Превышен фиксированный слот XLD: {} > {} байт", enc.len(), max_b),
+                    recommendation: format!("Укоротите строку до {max_b} байт (CP866)."),
+                    byte_len: enc.len(),
+                    max_bytes: max_b,
+                });
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(orig.len() + 256);
+    out.extend_from_slice(b"XLD0I\0");
+    out.extend_from_slice(&(cnt as u16).to_le_bytes());
+    for c in &chunks {
+        out.extend_from_slice(&(c.len() as u32).to_le_bytes());
+    }
+    for c in chunks {
+        out.extend_from_slice(&c);
+    }
+    Some((out, applied, skipped))
+}
+
+pub fn repack_westwood_pak(
+    orig: &[u8],
+    texts: &[StudioTextEntry],
+    overrides: &BTreeMap<String, String>,
+    tbl: Option<&TblMap>,
+) -> Option<(Vec<u8>, usize, Vec<BuildSkipDetail>)> {
+    if orig.len() < 24 {
+        return None;
+    }
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    let mut pos = 0usize;
+    let mut first_off = 0usize;
+    while pos + 4 <= orig.len() && entries.len() < 1024 {
+        let off = r32le(orig, pos).unwrap_or(0) as usize;
+        pos += 4;
+        if off == 0 {
+            break;
+        }
+        if entries.is_empty() {
+            first_off = off;
+            if first_off < 12 || first_off >= orig.len() || first_off > 65536 {
+                return None;
+            }
+        } else if off <= entries.last().unwrap().0 || off > orig.len() {
+            return None;
+        }
+        if pos >= first_off {
+            break;
+        }
+        let mut nend = pos;
+        while nend < first_off && nend < orig.len() && orig[nend] != 0 {
+            nend += 1;
+        }
+        if nend >= orig.len() || orig[nend] != 0 {
+            return None;
+        }
+        let nb = &orig[pos..nend];
+        if nb.len() < 3 || nb.len() > 24 || !nb.iter().all(|&b| (0x21..=0x7E).contains(&b)) {
+            return None;
+        }
+        entries.push((off, String::from_utf8_lossy(nb).into_owned()));
+        pos = nend + 1;
+        if pos == first_off {
+            break;
+        }
+    }
+    if entries.len() < 2 || first_off > orig.len() {
+        return None;
+    }
+    let mut chunks: Vec<(String, Vec<u8>)> = Vec::with_capacity(entries.len());
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(entries.len());
+    for i in 0..entries.len() {
+        let s = entries[i].0;
+        let e = entries.get(i + 1).map(|x| x.0).unwrap_or(orig.len()).min(orig.len());
+        if s >= e {
+            continue;
+        }
+        ranges.push((s, e));
+        chunks.push((entries[i].1.clone(), orig[s..e].to_vec()));
+    }
+    let mut edits_by_chunk: BTreeMap<usize, Vec<(usize, usize, Vec<u8>, &StudioTextEntry)>> = BTreeMap::new();
+    let mut skipped = Vec::new();
+    let mut applied = 0usize;
+    for e in texts {
+        let Some(tr) = overrides.get(&e.id) else { continue };
+        if tr.trim().is_empty() { continue; }
+        let Some(abs_off) = e.offset.map(|o| o as usize) else { continue };
+        let Some(max_b) = e.max_bytes.filter(|&m| m > 0) else { continue };
+        let enc = encode_dos_str(&e.encoding, tr, tbl);
+        let mut hit = None;
+        for (ci, (rs, re)) in ranges.iter().enumerate() {
+            if abs_off >= *rs && abs_off + max_b <= *re {
+                hit = Some((ci, abs_off - rs));
+                break;
+            }
+        }
+        if let Some((ci, rel)) = hit {
+            edits_by_chunk.entry(ci).or_default().push((rel, max_b, enc, e));
+        }
+    }
+    for (ci, mut edits) in edits_by_chunk {
+        let (name, chunk) = &mut chunks[ci];
+        let low = name.to_ascii_lowercase();
+        let is_plain_text = low.ends_with(".txt") || low.ends_with(".msg") || low.ends_with(".inf");
+        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        for (rel, max_b, enc, entry) in edits {
+            if rel + max_b > chunk.len() { continue; }
+            if enc.len() <= max_b {
+                chunk[rel..rel + enc.len()].copy_from_slice(&enc);
+                for b in &mut chunk[rel + enc.len()..rel + max_b] {
+                    *b = 0;
+                }
+                applied += 1;
+            } else if is_plain_text {
+                chunk.splice(rel..rel + max_b, enc);
+                applied += 1;
+            } else {
+                skipped.push(BuildSkipDetail {
+                    index: entry.index,
+                    location: entry.location.clone(),
+                    reason: format!("Превышен лимит слота Westwood PAK ({name}): {} > {} байт", enc.len(), max_b),
+                    recommendation: format!("Укоротите строку до {max_b} байт (таблица внутренних смещений .ENG сохраняется без сдвига)."),
+                    byte_len: enc.len(),
+                    max_bytes: max_b,
+                });
+            }
+        }
+    }
+    // Rebuild PAK offset header table
+    let mut header_len = 4usize; // trailing u32 0
+    for (nm, _) in &chunks {
+        header_len += 4 + nm.len() + 1;
+    }
+    let mut out = Vec::with_capacity(header_len + chunks.iter().map(|(_, c)| c.len()).sum::<usize>());
+    let mut cur = header_len;
+    for (nm, c) in &chunks {
+        out.extend_from_slice(&(cur as u32).to_le_bytes());
+        out.extend_from_slice(nm.as_bytes());
+        out.push(0);
+        cur += c.len();
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for (_, c) in chunks {
+        out.extend_from_slice(&c);
+    }
+    Some((out, applied, skipped))
+}
+
+fn nearest_palette_index(rgb: [u8; 3], pal: &[[u8; 3]]) -> u8 {
+    let mut best_i = 0u8;
+    let mut best_d = i32::MAX;
+    for (i, p) in pal.iter().enumerate() {
+        let dr = rgb[0] as i32 - p[0] as i32;
+        let dg = rgb[1] as i32 - p[1] as i32;
+        let db = rgb[2] as i32 - p[2] as i32;
+        let d = dr * dr + dg * dg + db * db;
+        if d < best_d {
+            best_d = d;
+            best_i = i as u8;
+            if d == 0 {
+                break;
+            }
+        }
+    }
+    best_i
+}
+
+fn build_simple_palette(img: &RgbaImage) -> Vec<[u8; 3]> {
+    let mut pal: Vec<[u8; 3]> = Vec::new();
+    let mut seen: HashSet<[u8; 3]> = HashSet::new();
+    for px in img.pixels() {
+        let rgb = [px[0], px[1], px[2]];
+        if seen.insert(rgb) {
+            pal.push(rgb);
+            if pal.len() >= 256 {
+                break;
+            }
+        }
+    }
+    while pal.len() < 256 {
+        pal.push([0, 0, 0]);
+    }
+    pal
+}
+
+fn packbits_encode_row(row: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(row.len());
+    let mut i = 0usize;
+    while i < row.len() {
+        let mut run = 1usize;
+        while i + run < row.len() && run < 128 && row[i + run] == row[i] {
+            run += 1;
+        }
+        if run >= 3 {
+            out.push((1i32 - run as i32) as i8 as u8);
+            out.push(row[i]);
+            i += run;
+        } else {
+            let start = i;
+            let mut lit = 0usize;
+            while i < row.len() && lit < 128 {
+                if i + 2 < row.len() && row[i] == row[i + 1] && row[i] == row[i + 2] {
+                    break;
+                }
+                i += 1;
+                lit += 1;
+            }
+            if lit > 0 {
+                out.push((lit - 1) as u8);
+                out.extend_from_slice(&row[start..start + lit]);
+            }
+        }
+    }
+    out
+}
+
+pub fn encode_rgba_to_iff_pbm(orig_lbm: &[u8], img: &RgbaImage) -> Option<Vec<u8>> {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 || w > 2048 || h > 2048 {
+        return None;
+    }
+    let mut pal: Vec<[u8; 3]> = Vec::new();
+    let mut orig_bmhd: Option<Vec<u8>> = None;
+    if orig_lbm.len() >= 12 && &orig_lbm[0..4] == b"FORM" {
+        let mut pos = 12usize;
+        while pos + 8 <= orig_lbm.len() {
+            let tag = &orig_lbm[pos..pos + 4];
+            let csz = r32be(orig_lbm, pos + 4).unwrap_or(0) as usize;
+            pos += 8;
+            if pos + csz > orig_lbm.len() { break; }
+            if tag == b"CMAP" && csz >= 3 {
+                pal.clear();
+                for ch in orig_lbm[pos..pos + csz].chunks_exact(3).take(256) {
+                    pal.push([ch[0], ch[1], ch[2]]);
+                }
+            } else if tag == b"BMHD" && csz >= 20 {
+                orig_bmhd = Some(orig_lbm[pos..pos + 20].to_vec());
+            }
+            pos += csz + (csz & 1);
+        }
+    }
+    if pal.is_empty() {
+        pal = build_simple_palette(img);
+    }
+    let mut bmhd = orig_bmhd.unwrap_or_else(|| vec![0u8; 20]);
+    bmhd[0..2].copy_from_slice(&(w as u16).to_be_bytes());
+    bmhd[2..4].copy_from_slice(&(h as u16).to_be_bytes());
+    bmhd[8] = 8;
+    bmhd[10] = 1; // ByteRun1 PackBits
+    bmhd[16..18].copy_from_slice(&(w as u16).to_be_bytes());
+    bmhd[18..20].copy_from_slice(&(h as u16).to_be_bytes());
+
+    let mut cmap = Vec::with_capacity(pal.len() * 3);
+    for c in &pal {
+        cmap.extend_from_slice(c);
+    }
+    let row_pad = (w as usize) & 1;
+    let mut body = Vec::new();
+    let mut row = vec![0u8; w as usize + row_pad];
+    for y in 0..h {
+        for x in 0..w {
+            let px = img.get_pixel(x, y);
+            row[x as usize] = nearest_palette_index([px[0], px[1], px[2]], &pal);
+        }
+        body.extend_from_slice(&packbits_encode_row(&row));
+    }
+    let mut inner = Vec::new();
+    inner.extend_from_slice(b"PBM ");
+    let push_chunk = |dst: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]| {
+        dst.extend_from_slice(tag);
+        dst.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        dst.extend_from_slice(data);
+        if data.len() & 1 == 1 {
+            dst.push(0);
+        }
+    };
+    push_chunk(&mut inner, b"BMHD", &bmhd);
+    push_chunk(&mut inner, b"CMAP", &cmap);
+    push_chunk(&mut inner, b"BODY", &body);
+    let mut out = Vec::with_capacity(8 + inner.len());
+    out.extend_from_slice(b"FORM");
+    out.extend_from_slice(&(inner.len() as u32).to_be_bytes());
+    out.extend_from_slice(&inner);
+    Some(out)
+}
+
+pub fn encode_rgba_to_pcx(orig_pcx: &[u8], img: &RgbaImage) -> Option<Vec<u8>> {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        return None;
+    }
+    let pal: Vec<[u8; 3]> = if orig_pcx.len() > 769 && orig_pcx[orig_pcx.len() - 769] == 0x0C {
+        orig_pcx[orig_pcx.len() - 768..]
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect()
+    } else {
+        build_simple_palette(img)
+    };
+    let bpl = (w as usize) + ((w as usize) & 1);
+    let mut hdr = vec![0u8; 128];
+    hdr[0] = 0x0A; // ZSoft PCX
+    hdr[1] = 5;    // v3.0
+    hdr[2] = 1;    // RLE
+    hdr[3] = 8;    // 8 bpp
+    hdr[8..10].copy_from_slice(&((w - 1) as u16).to_le_bytes());
+    hdr[10..12].copy_from_slice(&((h - 1) as u16).to_le_bytes());
+    hdr[12..14].copy_from_slice(&(w as u16).to_le_bytes());
+    hdr[14..16].copy_from_slice(&(h as u16).to_le_bytes());
+    hdr[65] = 1; // 1 plane
+    hdr[66..68].copy_from_slice(&(bpl as u16).to_le_bytes());
+    hdr[68..70].copy_from_slice(&1u16.to_le_bytes()); // color palette
+    let mut out = hdr;
+    let mut row = vec![0u8; bpl];
+    for y in 0..h {
+        for x in 0..w {
+            let px = img.get_pixel(x, y);
+            row[x as usize] = nearest_palette_index([px[0], px[1], px[2]], &pal);
+        }
+        let mut i = 0usize;
+        while i < row.len() {
+            let val = row[i];
+            let mut run = 1usize;
+            while i + run < row.len() && run < 63 && row[i + run] == val {
+                run += 1;
+            }
+            if run > 1 || val >= 0xC0 {
+                out.push(0xC0 | run as u8);
+                out.push(val);
+            } else {
+                out.push(val);
+            }
+            i += run;
+        }
+    }
+    out.push(0x0C);
+    for c in pal.iter().take(256) {
+        out.extend_from_slice(c);
+    }
+    while out.len() < 128 + 1 + 768 {
+        out.push(0);
+    }
+    Some(out)
+}
+
+// =========================================================================
+// 8c. IPS / BPS / UPS Appliers & UPS Writer + Hex / Archive Diff
+// =========================================================================
+
+pub fn apply_ips_patch(orig: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> {
+    if patch.len() < 8 || &patch[0..5] != b"PATCH" {
+        return Err("Неверный заголовок IPS (ожидается PATCH).".to_string());
+    }
+    let mut out = orig.to_vec();
+    let mut pos = 5usize;
+    while pos + 3 <= patch.len() {
+        if &patch[pos..pos + 3] == b"EOF" {
+            pos += 3;
+            if pos + 3 <= patch.len() {
+                let trunc_len = ((patch[pos] as usize) << 16) | ((patch[pos + 1] as usize) << 8) | patch[pos + 2] as usize;
+                out.truncate(trunc_len);
+            }
+            return Ok(out);
+        }
+        let off = ((patch[pos] as usize) << 16) | ((patch[pos + 1] as usize) << 8) | patch[pos + 2] as usize;
+        pos += 3;
+        if pos + 2 > patch.len() {
+            return Err("Обрезан размер записи IPS.".to_string());
+        }
+        let sz = u16::from_be_bytes([patch[pos], patch[pos + 1]]) as usize;
+        pos += 2;
+        if sz == 0 {
+            if pos + 3 > patch.len() {
+                return Err("Обрезана RLE-запись IPS.".to_string());
+            }
+            let rlen = u16::from_be_bytes([patch[pos], patch[pos + 1]]) as usize;
+            let val = patch[pos + 2];
+            pos += 3;
+            if off + rlen > out.len() {
+                out.resize(off + rlen, 0);
+            }
+            for b in &mut out[off..off + rlen] {
+                *b = val;
+            }
+        } else {
+            if pos + sz > patch.len() {
+                return Err("Обрезаны данные записи IPS.".to_string());
+            }
+            if off + sz > out.len() {
+                out.resize(off + sz, 0);
+            }
+            out[off..off + sz].copy_from_slice(&patch[pos..pos + sz]);
+            pos += sz;
+        }
+    }
+    Err("Отсутствует маркер EOF в патче IPS.".to_string())
+}
+
+fn bps_read_vlq(data: &[u8], pos: &mut usize) -> Result<usize, String> {
+    let mut val = 0usize;
+    let mut shift = 1usize;
+    loop {
+        if *pos >= data.len() {
+            return Err("Неожиданный конец VLQ в патче.".to_string());
+        }
+        let x = data[*pos];
+        *pos += 1;
+        val = val.saturating_add(((x & 0x7F) as usize).saturating_mul(shift));
+        if x & 0x80 != 0 {
+            return Ok(val);
+        }
+        shift = shift.saturating_mul(128);
+        val = val.saturating_add(shift);
+    }
+}
+
+pub fn apply_bps_patch(orig: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> {
+    if patch.len() < 16 || &patch[0..4] != b"BPS1" {
+        return Err("Неверный заголовок BPS (ожидается BPS1).".to_string());
+    }
+    let body_end = patch.len() - 12;
+    let src_crc_exp = u32::from_le_bytes([patch[body_end], patch[body_end + 1], patch[body_end + 2], patch[body_end + 3]]);
+    let dst_crc_exp = u32::from_le_bytes([patch[body_end + 4], patch[body_end + 5], patch[body_end + 6], patch[body_end + 7]]);
+    let pat_crc_exp = u32::from_le_bytes([patch[body_end + 8], patch[body_end + 9], patch[body_end + 10], patch[body_end + 11]]);
+    if crc32fast::hash(&patch[..patch.len() - 4]) != pat_crc_exp {
+        return Err("Несовпадение контрольной суммы самого BPS-патча.".to_string());
+    }
+    if crc32fast::hash(orig) != src_crc_exp {
+        return Err("CRC32 исходного файла не совпадает с BPS-патчем (нужен чистый 1G-образ).".to_string());
+    }
+    let mut pos = 4usize;
+    let _src_len = bps_read_vlq(patch, &mut pos)?;
+    let dst_len = bps_read_vlq(patch, &mut pos)?;
+    let meta_len = bps_read_vlq(patch, &mut pos)?;
+    pos = pos.saturating_add(meta_len);
+    let mut out = vec![0u8; dst_len];
+    let mut out_off = 0usize;
+    let mut src_rel = 0isize;
+    let mut dst_rel = 0isize;
+    while pos < body_end && out_off < dst_len {
+        let data = bps_read_vlq(patch, &mut pos)?;
+        let cmd = data & 3;
+        let len = (data >> 2) + 1;
+        match cmd {
+            0 => {
+                for _ in 0..len {
+                    out[out_off] = orig.get(out_off).copied().unwrap_or(0);
+                    out_off += 1;
+                }
+            }
+            1 => {
+                if pos + len > body_end {
+                    return Err("Обрезаны данные TargetRead в BPS.".to_string());
+                }
+                out[out_off..out_off + len].copy_from_slice(&patch[pos..pos + len]);
+                pos += len;
+                out_off += len;
+            }
+            2 => {
+                let d = bps_read_vlq(patch, &mut pos)?;
+                let delta = if d & 1 != 0 { -((d >> 1) as isize) } else { (d >> 1) as isize };
+                src_rel += delta;
+                for _ in 0..len {
+                    out[out_off] = orig.get(src_rel as usize).copied().unwrap_or(0);
+                    src_rel += 1;
+                    out_off += 1;
+                }
+            }
+            _ => {
+                let d = bps_read_vlq(patch, &mut pos)?;
+                let delta = if d & 1 != 0 { -((d >> 1) as isize) } else { (d >> 1) as isize };
+                dst_rel += delta;
+                for _ in 0..len {
+                    out[out_off] = out.get(dst_rel as usize).copied().unwrap_or(0);
+                    dst_rel += 1;
+                    out_off += 1;
+                }
+            }
+        }
+    }
+    if crc32fast::hash(&out) != dst_crc_exp {
+        return Err("CRC32 собранного файла не совпадает с эталоном BPS.".to_string());
+    }
+    Ok(out)
+}
+
+pub fn build_ups_patch(orig: &[u8], patched: &[u8]) -> Vec<u8> {
+    let mut out = Vec::from(&b"UPS1"[..]);
+    bps_vlq(&mut out, orig.len());
+    bps_vlq(&mut out, patched.len());
+    let max_len = orig.len().max(patched.len());
+    let mut i = 0usize;
+    let mut last_end = 0usize;
+    while i < max_len {
+        let a = orig.get(i).copied().unwrap_or(0);
+        let b = patched.get(i).copied().unwrap_or(0);
+        if a == b {
+            i += 1;
+            continue;
+        }
+        bps_vlq(&mut out, i - last_end);
+        while i < max_len {
+            let xa = orig.get(i).copied().unwrap_or(0);
+            let xb = patched.get(i).copied().unwrap_or(0);
+            if xa == xb {
+                break;
+            }
+            out.push(xa ^ xb);
+            i += 1;
+        }
+        out.push(0x00);
+        i += 1;
+        last_end = i;
+    }
+    out.extend_from_slice(&crc32fast::hash(orig).to_le_bytes());
+    out.extend_from_slice(&crc32fast::hash(patched).to_le_bytes());
+    let patch_crc = crc32fast::hash(&out);
+    out.extend_from_slice(&patch_crc.to_le_bytes());
+    out
+}
+
+pub fn apply_ups_patch(orig: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> {
+    if patch.len() < 16 || &patch[0..4] != b"UPS1" {
+        return Err("Неверный заголовок UPS (ожидается UPS1).".to_string());
+    }
+    let body_end = patch.len() - 12;
+    let src_crc = u32::from_le_bytes([patch[body_end], patch[body_end + 1], patch[body_end + 2], patch[body_end + 3]]);
+    let dst_crc = u32::from_le_bytes([patch[body_end + 4], patch[body_end + 5], patch[body_end + 6], patch[body_end + 7]]);
+    let pat_crc = u32::from_le_bytes([patch[body_end + 8], patch[body_end + 9], patch[body_end + 10], patch[body_end + 11]]);
+    if crc32fast::hash(&patch[..patch.len() - 4]) != pat_crc {
+        return Err("Несовпадение CRC32 самого UPS-патча.".to_string());
+    }
+    if crc32fast::hash(orig) != src_crc {
+        return Err("CRC32 исходного файла не совпадает с UPS-патчем.".to_string());
+    }
+    let mut pos = 4usize;
+    let _src_len = bps_read_vlq(patch, &mut pos)?;
+    let dst_len = bps_read_vlq(patch, &mut pos)?;
+    let mut out = orig.to_vec();
+    out.resize(dst_len, 0);
+    let mut off = 0usize;
+    while pos < body_end {
+        let skip = bps_read_vlq(patch, &mut pos)?;
+        off = off.saturating_add(skip);
+        while pos < body_end {
+            let b = patch[pos];
+            pos += 1;
+            if b == 0 {
+                off = off.saturating_add(1);
+                break;
+            }
+            if off < out.len() {
+                out[off] ^= b;
+            }
+            off = off.saturating_add(1);
+        }
+    }
+    if crc32fast::hash(&out) != dst_crc {
+        return Err("CRC32 результата не совпадает с эталоном UPS.".to_string());
+    }
+    Ok(out)
+}
+
+fn bytes_to_hex_str(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")
+}
+
+fn bytes_to_ascii_str(b: &[u8]) -> String {
+    b.iter().map(|&x| if (0x20..=0x7E).contains(&x) { x as char } else { '.' }).collect()
+}
+
+pub fn compute_hex_or_archive_diff(orig_path: &Path, patched_path: &Path, max_hunks: usize) -> Result<HexDiffReport, String> {
+    let ext_a = orig_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext_b = patched_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if matches!(ext_a.as_str(), "zip" | "dosz") && matches!(ext_b.as_str(), "zip" | "dosz") {
+        let fa = fs::File::open(orig_path).map_err(|e| format!("Открытие оригинала: {e}"))?;
+        let fb = fs::File::open(patched_path).map_err(|e| format!("Открытие сборки: {e}"))?;
+        let mut za = zip::ZipArchive::new(fa).map_err(|e| format!("ZIP оригинал: {e}"))?;
+        let mut zb = zip::ZipArchive::new(fb).map_err(|e| format!("ZIP сборка: {e}"))?;
+        let mut ma: BTreeMap<String, (u64, u32)> = BTreeMap::new();
+        for i in 0..za.len() {
+            if let Ok(en) = za.by_index(i) {
+                if !en.is_dir() {
+                    ma.insert(en.name().replace('\\', "/"), (en.size(), en.crc32()));
+                }
+            }
+        }
+        let mut mb: BTreeMap<String, (u64, u32)> = BTreeMap::new();
+        for i in 0..zb.len() {
+            if let Ok(en) = zb.by_index(i) {
+                if !en.is_dir() {
+                    mb.insert(en.name().replace('\\', "/"), (en.size(), en.crc32()));
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        let mut mod_cnt = 0usize;
+        let mut add_cnt = 0usize;
+        let mut rem_cnt = 0usize;
+        for (p, &(nsz, ncrc)) in &mb {
+            match ma.get(p) {
+                Some(&(osz, ocrc)) if osz != nsz || ocrc != ncrc => {
+                    mod_cnt += 1;
+                    changes.push(ArchiveDiffEntry { path: p.clone(), status: "modified".to_string(), orig_size: osz, new_size: nsz, orig_crc: ocrc, new_crc: ncrc });
+                }
+                None => {
+                    add_cnt += 1;
+                    changes.push(ArchiveDiffEntry { path: p.clone(), status: "added".to_string(), orig_size: 0, new_size: nsz, orig_crc: 0, new_crc: ncrc });
+                }
+                _ => {}
+            }
+        }
+        for (p, &(osz, ocrc)) in &ma {
+            if !mb.contains_key(p) {
+                rem_cnt += 1;
+                changes.push(ArchiveDiffEntry { path: p.clone(), status: "removed".to_string(), orig_size: osz, new_size: 0, orig_crc: ocrc, new_crc: 0 });
+            }
+        }
+        changes.truncate(max_hunks.max(50));
+        let osz = fs::metadata(orig_path).map(|m| m.len()).unwrap_or(0);
+        let nsz = fs::metadata(patched_path).map(|m| m.len()).unwrap_or(0);
+        return Ok(HexDiffReport {
+            is_archive: true,
+            orig_size: osz,
+            patched_size: nsz,
+            orig_crc32: 0,
+            patched_crc32: 0,
+            changed_bytes: changes.len(),
+            hunks: Vec::new(),
+            archive_changes: changes,
+            summary: format!("Archive Diff: изменено {mod_cnt}, добавлено {add_cnt}, удалено {rem_cnt}"),
+        });
+    }
+    let osz = fs::metadata(orig_path).map(|m| m.len()).unwrap_or(0);
+    let nsz = fs::metadata(patched_path).map(|m| m.len()).unwrap_or(0);
+    if osz > 128 * 1024 * 1024 || nsz > 128 * 1024 * 1024 {
+        return Err("Файлы слишком велики для побайтового Hex Diff (> 128 МБ).".to_string());
+    }
+    let a = fs::read(orig_path).map_err(|e| format!("Чтение оригинала: {e}"))?;
+    let b = fs::read(patched_path).map_err(|e| format!("Чтение сборки: {e}"))?;
+    let max_l = a.len().max(b.len());
+    let mut changed_bytes = 0usize;
+    let mut hunks = Vec::new();
+    let mut i = 0usize;
+    while i < max_l {
+        if a.get(i) != b.get(i) {
+            let start = i;
+            let mut last_diff = i;
+            while i < max_l && i - start < 32 {
+                if a.get(i) != b.get(i) {
+                    changed_bytes += 1;
+                    last_diff = i;
+                } else if i - last_diff > 6 {
+                    break;
+                }
+                i += 1;
+            }
+            if hunks.len() < max_hunks {
+                let end = (last_diff + 1).min(max_l);
+                let sa = &a[start.min(a.len())..end.min(a.len())];
+                let sb = &b[start.min(b.len())..end.min(b.len())];
+                hunks.push(HexDiffHunk {
+                    offset: start as u64,
+                    length: end - start,
+                    orig_hex: bytes_to_hex_str(sa),
+                    patched_hex: bytes_to_hex_str(sb),
+                    orig_ascii: bytes_to_ascii_str(sa),
+                    patched_ascii: bytes_to_ascii_str(sb),
+                });
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Ok(HexDiffReport {
+        is_archive: false,
+        orig_size: a.len() as u64,
+        patched_size: b.len() as u64,
+        orig_crc32: crc32fast::hash(&a),
+        patched_crc32: crc32fast::hash(&b),
+        changed_bytes,
+        hunks,
+        archive_changes: Vec::new(),
+        summary: format!("Hex Diff: изменено {changed_bytes} байт (CRC 0x{:08X} -> 0x{:08X})", crc32fast::hash(&a), crc32fast::hash(&b)),
+    })
+}
+
 pub fn build_romhack_engineering_json(title: &str, report: &ReAnalysisReport) -> Value {
     let free_ranges: Vec<Value> = report
         .free_space_regions
@@ -4841,6 +5643,7 @@ pub fn extract_konami_vrc7_lagrange_point(
             pointer_base: ptr_off.map(|_| ptr_base),
             pointer_be: false,
             container_path: None,
+            review_state: String::new(),
         });
     };
 
@@ -5530,5 +6333,47 @@ mod tests {
         assert_eq!(img.dimensions(), (2, 2));
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(1, 1).0, [0, 255, 0, 255]);
+
+        // 5. IFF PBM & PCX encode roundtrips preserving palette
+        let lbm_re = encode_rgba_to_iff_pbm(&lbm, &img).unwrap();
+        let img_re = decode_iff_lbm_to_rgba(&lbm_re).unwrap();
+        assert_eq!(img_re.dimensions(), (2, 2));
+        assert_eq!(img_re.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        let pcx_bytes = encode_rgba_to_pcx(&[], &img).unwrap();
+        assert_eq!(pcx_bytes[0], 0x0A);
+        assert_eq!(pcx_bytes[pcx_bytes.len() - 769], 0x0C);
+
+        // 6. Lossless XLD0I\0 repacker (CP866 in-place)
+        let mut xov = BTreeMap::new();
+        xov.insert(xtx[0].id.clone(), "Том".to_string());
+        let (xnew, xapp, xskip) = repack_bluebyte_xld(&xld, &xtx, &xov, None).unwrap();
+        assert_eq!(xapp, 1);
+        assert!(xskip.is_empty());
+        assert_eq!(xnew.len(), xld.len());
+        let (_, xtx2, _) = extract_bluebyte_xld(&xnew, "PRTCHAR0.XLD", 50).unwrap();
+        assert!(xtx2.iter().any(|t| t.original == "Том"));
+
+        // 7. IPS / BPS / UPS build & apply roundtrips + Hex Diff
+        let orig_b = b"HELLO WORLD 1234567890 TEST";
+        let patch_b = b"HELLO STORM 1234567890 RUST!!";
+        let ips = build_ips_patch(orig_b, patch_b).unwrap();
+        assert_eq!(apply_ips_patch(orig_b, &ips).unwrap(), patch_b);
+        let bps = build_bps_patch(orig_b, patch_b);
+        assert_eq!(apply_bps_patch(orig_b, &bps).unwrap(), patch_b);
+        let ups = build_ups_patch(orig_b, patch_b);
+        assert_eq!(apply_ups_patch(orig_b, &ups).unwrap(), patch_b);
+
+        let tmp = std::env::temp_dir().join(format!("storm_diff_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let pa = tmp.join("a.bin");
+        let pb = tmp.join("b.bin");
+        fs::write(&pa, orig_b).unwrap();
+        fs::write(&pb, patch_b).unwrap();
+        let drep = compute_hex_or_archive_diff(&pa, &pb, 20).unwrap();
+        assert!(!drep.is_archive);
+        assert!(drep.changed_bytes > 0);
+        assert!(!drep.hunks.is_empty());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
