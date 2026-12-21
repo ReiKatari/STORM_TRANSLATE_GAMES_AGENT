@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>STORM TRANSLATE GAMES AGENT 2.4.0</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=Outfit:wght@400;500;600;700;800;900&family=Montserrat:wght@400;500;600;700;800;900&family=Rubik:wght@400;500;600;700;800&family=Orbitron:wght@500;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap"/>
+  <!--STORM_CSS-->
+</head>
+<body class="theme-midnight">
+  <div class="app-shell" id="appShell">
+    <header class="titlebar" id="titlebar">
+      <div class="titlebar-left" id="titlebarDragLeft">
+        <img id="titleIcon" class="title-icon" src="/icon.png" alt="STORM TRANSLATE GAMES AGENT"/>
+        <span class="title-text" id="titleText">STORM TRANSLATE GAMES AGENT 2.4.0</span>
+        <span class="live-pill" id="livePill">
+          <span class="pulse-dot" id="syncDot"></span>
+          <span id="syncText" data-i18n="status_ready">ГОТОВ</span>
+        </span>
+      </div>
+      <div class="titlebar-drag" id="titlebarDragMid"></div>
+      <div class="titlebar-actions">
+        <button class="tb-icon-btn" id="btnCloseGameTop" type="button" data-i18n-title="close_game" title="Close game">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+        </button>
+        <button class="tb-icon-btn" id="btnPickFolderTop" type="button" data-i18n-title="pick_folder" title="Open folder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <button class="tb-icon-btn" id="btnRerunTop" type="button" data-i18n-title="rerun" title="Re-run">
+          <svg id="refreshSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+        <button class="tb-icon-btn" id="btnSettings" type="button" data-i18n-title="settings_short" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.84 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <div class="win-controls">
+          <button class="win-btn" id="btnWinMin" type="button" aria-label="Minimize">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h10"/></svg>
+          </button>
+          <button class="win-btn" id="btnWinMax" type="button" aria-label="Maximize">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
+          </button>
+          <button class="win-btn win-close" id="btnWinClose" type="button" aria-label="Hide to tray">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="brand-block">
+          <div class="brand-logo-wrap">
+            <img id="bodyIcon" src="/icon.png" alt="STORM" class="brand-logo"/>
+          </div>
+          <div class="brand-copy">
+            <div class="brand-title"><span class="brand-storm">STORM</span> TG AGENT</div>
+            <div class="brand-subtitle" id="rulesStatsSub">3053 | 28 | 174</div>
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <button class="mode-btn active" id="modeBtnQa" type="button" data-i18n="mode_qa">Аудит QA</button>
+          <button class="mode-btn" id="modeBtnStudio" type="button" data-i18n="mode_studio">Разбор игры</button>
+        </div>
+
+        <!-- QA Navigation -->
+        <nav class="nav-group" id="navGroupQa">
+          <button class="nav-pill active" data-tab="overview" type="button">
+            <svg class="ico-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span data-i18n="nav_overview">Проверка</span>
+          </button>
+          <button class="nav-pill" data-tab="screenshots" type="button">
+            <svg class="ico-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            <span data-i18n="nav_screenshots">Скриншоты</span>
+            <span class="nav-badge" id="badgeShots">0</span>
+          </button>
+          <button class="nav-pill" data-tab="issues" type="button">
+            <svg class="ico-rose" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span data-i18n="nav_issues">Проблемы</span>
+            <span class="nav-badge nav-badge-err" id="badgeIssues">0</span>
+          </button>
+          <button class="nav-pill" data-tab="gates" type="button">
+            <svg class="ico-emerald" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+            <span data-i18n="nav_gates">Гейты и 30D</span>
+            <span class="nav-badge" id="badgeLevel">Q0</span>
+          </button>
+          <button class="nav-pill" data-tab="library" type="button">
+            <svg class="ico-violet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span data-i18n="nav_library">Библиотека</span>
+            <span class="nav-badge" id="badgeLib">0</span>
+          </button>
+          <button class="nav-pill" data-tab="rules" type="button">
+            <svg class="ico-sky" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span data-i18n="nav_rules">Правила</span>
+          </button>
+          <button class="nav-pill" data-tab="console" type="button">
+            <svg class="ico-lime" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span data-i18n="nav_console">Консоль</span>
+          </button>
+        </nav>
+
+        <!-- Studio Navigation -->
+        <nav class="nav-group hidden" id="navGroupStudio">
+          <button class="nav-pill active" data-tab="studioTexts" type="button">
+            <svg class="ico-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+            <span data-i18n="st_nav_texts">Тексты</span>
+            <span class="nav-badge" id="badgeStTexts">0</span>
+          </button>
+          <button class="nav-pill" data-tab="studioTextures" type="button">
+            <svg class="ico-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 16l5-5 4 4 5-6 4 4"/></svg>
+            <span data-i18n="st_nav_textures">Текстуры</span>
+            <span class="nav-badge" id="badgeStTex">0</span>
+          </button>
+          <button class="nav-pill" data-tab="studioMedia" type="button">
+            <svg class="ico-rose" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span data-i18n="st_nav_media">Ролики и субтитры</span>
+            <span class="nav-badge" id="badgeStMedia">0</span>
+          </button>
+          <button class="nav-pill" data-tab="studioRe" type="button">
+            <svg class="ico-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>
+            <span data-i18n="st_nav_re">Анализ / RE</span>
+            <span class="nav-badge" id="badgeStRe">0</span>
+          </button>
+          <button class="nav-pill" data-tab="studioProtections" type="button">
+            <svg class="ico-violet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span data-i18n="st_nav_region">Защита и регион</span>
+            <span class="nav-badge" id="badgeStRegion">0</span>
+          </button>
+          <button class="nav-pill" data-tab="studioBugs" type="button">
+            <svg class="ico-emerald" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="6"/><path d="M9 7V5a3 3 0 0 1 6 0v2"/><path d="M4 13h2M18 13h2M6 9l2 2M18 9l-2 2M6 17l2-2M18 17l-2-2"/></svg>
+            <span data-i18n="st_nav_bugs">Баги оригинала</span>
+            <span class="nav-badge" id="badgeStBugs">0</span>
+          </button>
+          <button class="nav-pill" data-tab="studioBranches" type="button">
+            <svg class="ico-sky" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><path d="M6 8v8M18 8c0 4-6 3-12 6"/></svg>
+            <span data-i18n="st_nav_branches">Ветки и история</span>
+            <span class="nav-badge" id="badgeStBranches">1</span>
+          </button>
+          <button class="nav-pill" data-tab="library" type="button">
+            <svg class="ico-lime" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span data-i18n="nav_library">Библиотека</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-section-head">
+          <span data-i18n="recent_audits">ИСТОРИЯ ПРОВЕРОК</span>
+          <button class="mini-link-btn" id="btnClearHistory" type="button" data-i18n="clear">Очистить</button>
+        </div>
+        <div class="sidebar-history" id="sidebarHistory"></div>
+
+        <div class="sidebar-footer">
+          <button class="btn-3d btn-primary full-width" id="btnPickFolderSide" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="btn_check_game">Выбрать игру</span>
+          </button>
+        </div>
+      </aside>
+
+      <div class="main-column">
+        <div class="main-pinned hidden" id="mainPinned">
+          <section class="progress-banner hidden" id="progressBanner">
+            <div class="progress-head">
+              <div class="progress-stage" id="progressStage"></div>
+              <div class="progress-right">
+                <span class="tabular" id="progressPct">0%</span>
+                <button class="btn-3d btn-ghost btn-sm" id="btnCancelAudit" type="button" data-i18n="cancel">Отмена</button>
+              </div>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="progressFill" style="width:0%"></div></div>
+          </section>
+
+          <!-- QA Pinned Dispatch Bar -->
+          <section class="dispatch-bar hidden" id="dispatchBar">
+            <div class="dispatch-meta">
+              <span class="dispatch-title" id="dispatchGameTitle"></span>
+              <span class="dispatch-counts" id="dispatchCounts"></span>
+            </div>
+            <div class="dispatch-actions">
+              <button class="btn-3d btn-primary btn-sm" id="btnCopyBundle" type="button" data-i18n="copy_bundle">Копировать текст + скриншоты</button>
+              <button class="btn-3d btn-emerald btn-sm" id="btnDispatchProject" type="button" data-i18n="dispatch_project">Направить в проект</button>
+              <button class="btn-3d btn-cyan btn-sm" id="btnDispatchAgy" type="button" data-i18n="dispatch_agy">В Antigravity</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnCopyText" type="button" data-i18n="copy_text">Текст</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnCopyFiles" type="button" data-i18n="copy_files">Файлы</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnCopySheet" type="button" data-i18n="copy_sheet">Коллаж</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnAutofix" type="button" data-i18n="autofix">Автофикс</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnClearGameBar" type="button" data-i18n="close_game">Закрыть</button>
+            </div>
+          </section>
+
+          <!-- Studio Pinned Project Bar -->
+          <section class="studio-bar hidden" id="studioBar">
+            <div class="studio-bar-left">
+              <div class="studio-bar-title" id="stBarTitle"></div>
+              <div class="studio-bar-sub" id="stBarSub"></div>
+            </div>
+            <div class="studio-bar-right">
+              <select class="storm-select" id="stBranchSelect" style="height:30px;font-size:11.5px;"></select>
+              <button class="btn-3d btn-ghost btn-sm" id="btnStUndo" type="button" data-i18n="undo">Отмена (0)</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnStRedo" type="button" data-i18n="redo">Повтор (0)</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnStCommit" type="button" data-i18n="st_commit">Точка</button>
+              <button class="btn-3d btn-emerald btn-sm" id="btnStBuild" type="button" data-i18n="st_build">Вшить в копию</button>
+              <button class="btn-3d btn-cyan btn-sm" id="btnStTest" type="button" data-i18n="st_test">Протестировать</button>
+              <button class="btn-3d btn-primary btn-sm" id="btnStAudit" type="button" data-i18n="st_to_qa">В аудит QA</button>
+            </div>
+          </section>
+        </div>
+
+        <main class="main-scroll" id="mainScroll">
+        <!-- QA TAB: OVERVIEW -->
+        <section class="tab-view active" id="tabOverview">
+          <div class="hero-dropzone" id="heroDropzone">
+            <div class="drop-icon-ring">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            </div>
+            <h1 class="hero-title" data-i18n="drop_title">Перетащите любую игру</h1>
+            <p class="hero-sub" data-i18n="drop_sub">Поддерживаются все платформы, все движки и все форматы файлов. Полная тихая фоновая проверка, разбор текста, текстур, субтитров, снятие защиты и фиксы 1G.</p>
+            <div class="hero-btns">
+              <button class="btn-3d btn-primary" id="btnDropFolder" type="button" data-i18n="pick_folder">Папка игры</button>
+              <button class="btn-3d btn-ghost" id="btnDropFile" type="button" data-i18n="pick_file">Файл игры</button>
+              <button class="btn-3d btn-ghost" id="btnDropShots" type="button" data-i18n="pick_shots">Скриншоты</button>
+            </div>
+            <div class="hero-options">
+              <div class="level-pills" id="targetLevelPills"></div>
+              <label class="toggle-chip"><input type="checkbox" id="chkAllFiles" checked/> <span data-i18n="opt_all_files">Все файлы</span></label>
+              <label class="toggle-chip"><input type="checkbox" id="chkBeyondRules" checked/> <span data-i18n="opt_beyond">За пределами правил</span></label>
+              <label class="toggle-chip"><input type="checkbox" id="chkPyVisual" checked/> <span data-i18n="opt_py_vis">Визуальный анализ</span></label>
+            </div>
+          </div>
+          <div id="overviewSummary" class="hidden"></div>
+        </section>
+
+        <!-- QA TAB: SCREENSHOTS -->
+        <section class="tab-view" id="tabScreenshots">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="shots_title">Скриншоты с ошибками</h1>
+              <p class="page-sub" data-i18n="shots_sub">Нажмите на скриншот для увеличения, сравнения 1G/Diff и ручной разметки дефектов мышью</p>
+            </div>
+            <div class="toolbar-btns">
+              <div class="chip-group" id="shotsTabFilterChips">
+                <button class="filter-chip active" data-shf="all" type="button" data-i18n="shots_filter_all">Все</button>
+                <button class="filter-chip" data-shf="faulty" type="button" data-i18n="shots_filter_err">Только с ошибками</button>
+              </div>
+              <button class="btn-3d btn-ghost btn-sm" id="btnToggleAnnotPreview" type="button" data-i18n="toggle_overlay">Метки: ВКЛ</button>
+              <button class="btn-3d btn-primary btn-sm" id="btnOpenContactSheet" type="button" data-i18n="open_sheet">Сводный коллаж</button>
+            </div>
+          </div>
+          <div class="shots-grid" id="shotsGrid"></div>
+        </section>
+
+        <!-- QA TAB: ISSUES -->
+        <section class="tab-view" id="tabIssues">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="issues_title">Найденные проблемы</h1>
+              <p class="page-sub" data-i18n="issues_sub">Ошибки правил STORM, находки за пределами правил, защита/регион, баги 1G и ручные метки</p>
+            </div>
+            <div class="toolbar-btns">
+              <input class="storm-input" id="issueSearch" type="text" data-i18n-placeholder="search_issues_ph" placeholder="Поиск..."/>
+            </div>
+          </div>
+          <div class="filter-bar">
+            <div class="chip-group" id="issueOriginChips">
+              <button class="filter-chip active" data-origin="all" type="button" data-i18n="filter_all">Все</button>
+              <button class="filter-chip" data-origin="rule" type="button" data-i18n="filter_rules">Правила STORM</button>
+              <button class="filter-chip" data-origin="beyond_rules" type="button" data-i18n="filter_beyond">За пределами</button>
+              <button class="filter-chip" data-origin="manual" type="button" data-i18n="filter_manual">Ручные</button>
+            </div>
+            <div class="chip-group">
+              <button class="mini-pill-btn" data-bulk="all" type="button" data-i18n="bulk_all">Все</button>
+              <button class="mini-pill-btn" data-bulk="errors" type="button" data-i18n="bulk_errors">Ошибки</button>
+              <button class="mini-pill-btn" data-bulk="beyond" type="button" data-i18n="filter_beyond">За пределами</button>
+              <button class="mini-pill-btn" data-bulk="none" type="button" data-i18n="bulk_none">Снять</button>
+            </div>
+          </div>
+          <div class="issues-list" id="issuesList"></div>
+        </section>
+
+        <!-- QA TAB: GATES -->
+        <section class="tab-view" id="tabGates">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="gates_title">Матрица 28 гейтов и 30D оценка</h1>
+              <p class="page-sub" id="gatesSub"></p>
+            </div>
+          </div>
+          <div class="gates-grid" id="gatesGrid"></div>
+          <div class="card" style="margin-top:14px">
+            <div class="card-head">
+              <h2 class="card-title" data-i18n="scorecard_title">30-мерная шкала качества (1-100)</h2>
+              <span class="pill-tag tabular" id="scorecardOverallPill">0 / 100</span>
+            </div>
+            <div class="dims-grid" id="dimsGrid"></div>
+          </div>
+        </section>
+
+        <!-- SHARED TAB: LIBRARY -->
+        <section class="tab-view" id="tabLibrary">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="lib_title">Библиотека переведенных игр</h1>
+              <p class="page-sub" id="libSub"></p>
+            </div>
+            <div class="toolbar-btns">
+              <input class="storm-input" id="libSearch" type="text" data-i18n-placeholder="search_lib_ph" placeholder="Поиск..."/>
+              <button class="btn-3d btn-primary btn-sm" id="btnRefreshLib" type="button" data-i18n="refresh">Обновить</button>
+            </div>
+          </div>
+          <div class="lib-grid" id="libGrid"></div>
+        </section>
+
+        <!-- QA TAB: RULES -->
+        <section class="tab-view" id="tabRules">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="rules_title">Офлайн-индекс правил STORM</h1>
+              <p class="page-sub" data-i18n="rules_sub">Поиск по номеру, гейту или ключевым словам</p>
+            </div>
+          </div>
+          <div class="search-row">
+            <input class="storm-input" id="rulesSearchInput" type="text" data-i18n-placeholder="search_rules_ph" placeholder="#2245, G-LAYOUT..."/>
+            <button class="btn-3d btn-primary" id="btnRulesSearch" type="button" data-i18n="search">Найти</button>
+          </div>
+          <div class="quick-rule-chips">
+            <button class="filter-chip" data-rq="G-LAYOUT" type="button">G-LAYOUT</button>
+            <button class="filter-chip" data-rq="G-LOGO" type="button">G-LOGO</button>
+            <button class="filter-chip" data-rq="G-FONT" type="button">G-FONT</button>
+            <button class="filter-chip" data-rq="G-AV" type="button">G-AV</button>
+            <button class="filter-chip" data-rq="#2093" type="button">#2093</button>
+            <button class="filter-chip" data-rq="#2138" type="button">#2138</button>
+            <button class="filter-chip" data-rq="#3053" type="button">#3053</button>
+          </div>
+          <div class="rules-results" id="rulesResults"></div>
+        </section>
+
+        <!-- QA TAB: CONSOLE -->
+        <section class="tab-view" id="tabConsole">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="console_title">Журнал фоновой проверки</h1>
+              <p class="page-sub" data-i18n="console_sub">Все процессы выполняются скрыто без окон и звука</p>
+            </div>
+            <div class="toolbar-btns">
+              <button class="btn-3d btn-ghost btn-sm" id="btnCopyLogs" type="button" data-i18n="copy_log">Копировать лог</button>
+            </div>
+          </div>
+          <div class="console-box" id="consoleBox"></div>
+        </section>
+
+        <!-- STUDIO TAB: TEXTS -->
+        <section class="tab-view" id="tabStudioTexts">
+          <div id="stBatchDossierCard" class="dossier-card hidden"></div>
+          <div id="studioEmptyTexts" class="hero-dropzone">
+            <h2 class="hero-title" data-i18n="st_drop_title">Откройте любую игру для разбора</h2>
+            <p class="hero-sub" data-i18n="st_drop_sub">Построчный вывод всех текстов, текстур, роликов, субтитров, защиты и багов 1G с правкой на лету и вшиванием в копию оригинала.</p>
+            <div class="hero-btns">
+              <button class="btn-3d btn-primary" id="btnStDropFolder" type="button" data-i18n="pick_folder">Папка игры</button>
+              <button class="btn-3d btn-ghost" id="btnStDropFile" type="button" data-i18n="pick_file">Файл игры</button>
+            </div>
+          </div>
+          <div id="studioTextsWrap" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+            <div id="stRomInfoBanner" class="st-rom-info hidden"></div>
+            <div id="stDossierCard" class="dossier-card hidden"></div>
+            <div id="stBuildDiagBanner" class="build-diag-banner hidden"></div>
+            <div class="filter-bar">
+              <div class="chip-group">
+                <input class="storm-input" id="stTextSearch" type="text" data-i18n-placeholder="search" placeholder="Поиск..."/>
+                <button class="filter-chip active" data-stf="all" type="button" data-i18n="filter_all">Все</button>
+                <button class="filter-chip" data-stf="untranslated" type="button" data-i18n="st_filter_untr">Непереведенные</button>
+                <button class="filter-chip" data-stf="translated" type="button" data-i18n="st_filter_tr">Переведенные</button>
+                <button class="filter-chip" data-stf="warn" type="button" data-i18n="st_filter_warn">Ошибки / пред.</button>
+                <button class="filter-chip" data-stf="collisions" type="button" data-i18n="st_filter_collisions">Коллизии</button>
+                <label class="toggle-chip"><input type="checkbox" id="chkStGroupDupes" checked/> <span data-i18n="st_group_dupes">Свернуть дубликаты</span> <span id="stDupesCountBadge" class="shot-dim"></span></label>
+              </div>
+              <div class="chip-group">
+                <select class="storm-select st-enc-select" id="stEncodingSelect" title="Encoding">
+                  <option value="auto">Auto</option>
+                  <option value="rom_only" data-i18n="st_rom_only">ROM Only</option>
+                  <option value="utf8">UTF-8</option>
+                  <option value="utf16le">UTF-16LE</option>
+                  <option value="utf16be">UTF-16BE</option>
+                  <option value="sjis">Shift-JIS</option>
+                  <option value="eucjp">EUC-JP</option>
+                  <option value="cp1251">CP1251</option>
+                  <option value="cp1252">CP1252</option>
+                  <option value="cp866">CP866</option>
+                  <option value="koi8r">KOI8-R</option>
+                  <option value="gbk">GBK</option>
+                  <option value="euckr">EUC-KR</option>
+                  <option value="ascii">ASCII</option>
+                  <option value="tbl">.TBL</option>
+                </select>
+                <button class="btn-3d btn-primary btn-sm" id="btnStAutoTranslate" type="button" data-i18n="st_auto_translate">Автоперевод</button>
+                <button class="btn-3d btn-ghost btn-sm" id="btnStRelSearch" type="button" data-i18n="st_rel_search">Отн. поиск</button>
+                <button class="btn-3d btn-ghost btn-sm" id="btnStFindRepl" type="button" data-i18n="st_find_replace">Замена</button>
+                <button class="btn-3d btn-ghost btn-sm" id="btnStSanitize" type="button" data-i18n="st_sanitize">Авто-типографика</button>
+                <button class="btn-3d btn-ghost btn-sm" id="btnStLoadTbl" type="button">.TBL</button>
+                <button class="btn-3d btn-ghost btn-sm" id="btnStExportTxt" type="button" data-i18n="st_export">Экспорт</button>
+                <button class="btn-3d btn-ghost btn-sm" id="btnStImportTxt" type="button" data-i18n="st_import">Импорт</button>
+              </div>
+            </div>
+            <div class="stext-header" id="stTextsHeader">
+              <div class="stext-th"><span data-i18n="col_meta"># / Адрес</span><div class="col-resizer" data-col-idx="0" data-i18n-title="col_reset_hint" title="Double-click to reset"></div></div>
+              <div class="stext-th"><span data-i18n="col_orig">Оригинал</span><div class="col-resizer" data-col-idx="1" data-i18n-title="col_reset_hint" title="Double-click to reset"></div></div>
+              <div class="stext-th"><span data-i18n="col_tr">Перевод</span><div class="col-resizer" data-col-idx="2" data-i18n-title="col_reset_hint" title="Double-click to reset"></div></div>
+              <div class="stext-th"><span data-i18n="col_status">Статус / Байт</span></div>
+            </div>
+            <div id="stTextsList" class="studio-text-table"></div>
+            <div class="pager-bar" id="stTextsPager"></div>
+          </div>
+        </section>
+
+        <!-- STUDIO TAB: TEXTURES -->
+        <section class="tab-view" id="tabStudioTextures">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="st_nav_textures">Текстуры</h1>
+              <p class="page-sub" data-i18n="st_tex_sub">Редактируйте спрайты, атласы и банки тайлов прямо в программе</p>
+            </div>
+          </div>
+          <div class="tex-grid" id="stTexGrid"></div>
+        </section>
+
+        <!-- STUDIO TAB: MEDIA & SUBTITLES -->
+        <section class="tab-view" id="tabStudioMedia">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="st_nav_media">Ролики и субтитры</h1>
+              <p class="page-sub" data-i18n="st_media_sub">Предпросмотр видео/озвучки и редактор субтитров SRT с контролем CPS</p>
+            </div>
+          </div>
+          <div class="studio-split">
+            <div class="media-list" id="stMediaList"></div>
+            <div class="card" id="stMediaDetail" style="display:flex;flex-direction:column;gap:10px;"></div>
+          </div>
+        </section>
+
+        <!-- STUDIO TAB: REVERSE ENGINEERING WORKBENCH -->
+        <section class="tab-view" id="tabStudioRe">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="re_title">Обратный инжиниринг и анализ</h1>
+              <p class="page-sub" data-i18n="re_sub">Указатели, свободное место, банки памяти, архивы, HEX/дизассемблер и экспорт патчей</p>
+            </div>
+            <div class="toolbar-btns">
+              <button class="btn-3d btn-ghost btn-sm" id="btnReExportIps" type="button" data-i18n="re_export_ips">Экспорт .IPS</button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnReExportBps" type="button" data-i18n="re_export_bps">Экспорт .BPS</button>
+              <button class="btn-3d btn-primary btn-sm" id="btnReExportSpec" type="button" data-i18n="re_export_spec">Паспорт G-ROMHACK</button>
+            </div>
+          </div>
+          <div id="stReContent" class="re-wrap"><div class="empty-state" data-i18n="st_empty">Нет данных</div></div>
+        </section>
+
+        <!-- STUDIO TAB: REGION & PROTECTION -->
+        <section class="tab-view" id="tabStudioProtections">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="st_nav_region">Защита и регион</h1>
+              <p class="page-sub" data-i18n="st_reg_sub">Обнаруженные региональные блокировки и защиты с безопасным снятием</p>
+            </div>
+            <button class="btn-3d btn-emerald btn-sm" id="btnStUnlockAll" type="button" data-i18n="st_unlock_all">Снять все безопасные</button>
+          </div>
+          <div id="stRegionList" style="display:flex;flex-direction:column;gap:10px;"></div>
+        </section>
+
+        <!-- STUDIO TAB: ORIGINAL 1G BUGS -->
+        <section class="tab-view" id="tabStudioBugs">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="st_nav_bugs">Баги оригинала</h1>
+              <p class="page-sub" data-i18n="st_bugs_sub">Найденные ошибки разработчиков 1G и предложения по исправлению</p>
+            </div>
+          </div>
+          <div id="stBugsList" style="display:flex;flex-direction:column;gap:10px;"></div>
+        </section>
+
+        <!-- STUDIO TAB: BRANCHES & COMMITS -->
+        <section class="tab-view" id="tabStudioBranches">
+          <div class="section-toolbar">
+            <div>
+              <h1 class="page-title" data-i18n="st_nav_branches">Ветки и история</h1>
+              <p class="page-sub" data-i18n="st_br_sub">Ветвистая работа над локализацией, точки восстановления и история сборок</p>
+            </div>
+            <div class="toolbar-btns">
+              <input class="storm-input" id="stNewBranchName" type="text" data-i18n-placeholder="st_branch_ph" placeholder="Новая ветка..."/>
+              <button class="btn-3d btn-primary btn-sm" id="btnStCreateBranch" type="button" data-i18n="st_create_branch">Создать ветку</button>
+            </div>
+          </div>
+          <div class="branch-grid" id="stBranchGrid"></div>
+          <div class="card">
+            <div class="card-head"><h2 class="card-title" data-i18n="st_commits_title">Контрольные точки</h2></div>
+            <div id="stCommitList" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
+        </section>
+      </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- Drag Overlay -->
+  <div class="drag-overlay hidden" id="dragOverlay">
+    <div class="drag-overlay-card">
+      <div class="drop-icon-ring big">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      </div>
+      <div class="drag-overlay-title" data-i18n="drop_release">Отпустите для запуска</div>
+      <div class="drag-overlay-sub" data-i18n="drop_release_sub">Любая игра, папка, файл или скриншоты</div>
+    </div>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div class="modal-backdrop hidden" id="lightboxModal">
+    <div class="modal-card modal-xl">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title" id="lbTitle"></h3>
+          <div class="modal-sub" id="lbMeta"></div>
+        </div>
+        <div class="lb-tools">
+          <button class="filter-chip active" data-lb-mode="annotated" type="button" data-i18n="lb_ann">Метки</button>
+          <button class="filter-chip" data-lb-mode="clean" type="button" data-i18n="lb_clean">Без меток</button>
+          <button class="filter-chip" id="lbBtnRef" data-lb-mode="ref" type="button" data-i18n="lb_orig_1g">Оригинал 1G</button>
+          <button class="filter-chip hidden" id="lbBtnDiff" data-lb-mode="diff" type="button">Diff</button>
+          <button class="filter-chip" id="lbBtnDraw" type="button" data-i18n="lb_draw">+ Рамка</button>
+          <button class="btn-3d btn-ghost btn-sm" id="lbBtnCopyPng" type="button" data-i18n="copy_png">PNG</button>
+          <button class="btn-icon-sm" data-close-modal="lightboxModal" type="button">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="lb-body">
+        <div class="lb-canvas-wrap">
+          <div class="lb-stage" id="lbStage">
+            <img id="lbImage" src="" alt=""/>
+            <div class="lb-missing-ref hidden" id="lbMissingRef">
+              <div class="lb-missing-title" id="lbMissingTitle"></div>
+              <div class="lb-missing-sub" id="lbMissingSub"></div>
+            </div>
+            <div class="lb-draw-rect hidden" id="lbDrawRect"></div>
+          </div>
+          <div class="lb-note-bar">
+            <input class="storm-input" id="lbNoteInput" type="text" data-i18n-placeholder="lb_note_ph" placeholder="Комментарий..."/>
+            <button class="btn-3d btn-primary btn-sm" id="lbSaveNote" type="button" data-i18n="save">Сохранить</button>
+          </div>
+        </div>
+        <aside class="lb-side">
+          <div class="lb-side-head" data-i18n="lb_side_head">Проблемы на кадре</div>
+          <div id="lbIssueList" class="lb-issues"></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Texture Canvas Editor Modal -->
+  <div class="modal-backdrop hidden" id="texEditorModal">
+    <div class="modal-card modal-xl">
+      <div class="modal-head">
+        <h3 class="modal-title" id="texEdTitle">Texture Editor</h3>
+        <div class="tex-ed-toolbar">
+          <button class="filter-chip active" data-ttool="brush" type="button" data-i18n="tool_brush">Кисть</button>
+          <button class="filter-chip" data-ttool="eraser" type="button" data-i18n="tool_eraser">Ластик</button>
+          <button class="filter-chip" data-ttool="picker" type="button" data-i18n="tool_picker">Пипетка</button>
+          <button class="filter-chip" data-ttool="text" type="button" data-i18n="tool_text">Текст</button>
+          <input type="color" id="texEdColor" value="#ffffff" style="width:32px;height:28px;border:none;background:transparent;cursor:pointer;"/>
+          <input type="range" id="texEdSize" min="1" max="24" value="2" style="width:76px;"/>
+          <label class="toggle-chip"><span data-i18n="tool_onion">1G</span><input type="range" id="texEdOnion" min="0" max="100" value="0" style="width:64px;"/></label>
+          <button class="btn-3d btn-ghost btn-sm" id="texEdUndoBtn" type="button" data-i18n="undo_short">Назад</button>
+          <button class="btn-3d btn-primary btn-sm" id="texEdSaveBtn" type="button" data-i18n="save">Сохранить</button>
+          <button class="btn-icon-sm" data-close-modal="texEditorModal" type="button">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="tex-ed-stage">
+        <div class="tex-ed-layers">
+          <canvas id="texEdCanvas"></canvas>
+          <img id="texEdOnionImg" class="tex-ed-onion" src="" alt="" style="opacity:0;"/>
+        </div>
+      </div>
+      <div class="lb-note-bar">
+        <input class="storm-input" id="texEdTextInput" type="text" data-i18n-placeholder="tool_text_ph" placeholder="Текст для нанесения..."/>
+        <button class="btn-3d btn-ghost btn-sm" id="texEdZoomBtn" type="button">Zoom 3x</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auto-Translate Modal -->
+  <div class="modal-backdrop hidden" id="translateModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title" data-i18n="tr_modal_title">Встроенный переводчик игр</h3>
+          <div class="modal-sub" id="trEngineInfo"></div>
+        </div>
+        <button class="btn-icon-sm" data-close-modal="translateModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="form-row">
+        <label class="form-label" data-i18n="tr_scope_label">Область перевода</label>
+        <div class="chip-group" id="trScopeChips">
+          <button class="filter-chip active" data-tr-scope="untranslated" type="button" data-i18n="tr_scope_untr">Непереведенные</button>
+          <button class="filter-chip" data-tr-scope="page" type="button" data-i18n="tr_scope_page">Текущая страница</button>
+          <button class="filter-chip" data-tr-scope="all" type="button" data-i18n="tr_scope_all">Все строки</button>
+        </div>
+      </div>
+      <div class="form-row-2">
+        <div class="form-row">
+          <label class="form-label" data-i18n="tr_src_lang">Язык оригинала</label>
+          <select class="storm-select" id="trSrcLang">
+            <option value="auto">Auto</option><option value="ja">日本語 (JA)</option><option value="en">English (EN)</option>
+            <option value="ru">Русский (RU)</option><option value="de">Deutsch (DE)</option><option value="fr">Français (FR)</option>
+            <option value="es">Español (ES)</option><option value="zh">中文 (ZH)</option><option value="ko">한국어 (KO)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label class="form-label" data-i18n="tr_tgt_lang">Целевой язык</label>
+          <select class="storm-select" id="trTgtLang">
+            <option value="ru">Русский (RU)</option><option value="en">English (EN)</option><option value="de">Deutsch (DE)</option>
+            <option value="fr">Français (FR)</option><option value="es">Español (ES)</option><option value="it">Italiano (IT)</option>
+            <option value="pt">Português (PT)</option><option value="zh">简体中文 (ZH)</option><option value="ja">日本語 (JA)</option>
+            <option value="ko">한국어 (KO)</option><option value="hi">हिन्दी (HI)</option>
+          </select>
+        </div>
+      </div>
+      <div class="tr-progress-box hidden" id="trProgressBox">
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+          <span id="trProgressLabel">...</span>
+          <span class="tabular" id="trProgressPct">0%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="trProgressFill" style="width:0%"></div></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-3d btn-ghost" id="btnTrOpenSettings" type="button" data-i18n="settings_short">Настройки</button>
+        <button class="btn-3d btn-ghost hidden" id="btnTrCancel" type="button" data-i18n="cancel">Отмена</button>
+        <button class="btn-3d btn-primary" id="btnTrStart" type="button" data-i18n="tr_start_btn">Перевести</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Relative Search Modal -->
+  <div class="modal-backdrop hidden" id="relSearchModal">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title" data-i18n="st_rel_title">Относительный поиск таблицы символов (.TBL)</h3>
+          <div class="modal-sub" data-i18n="st_rel_hint">Находит нестандартную кодировку ROM по слову или автоматически и создает .TBL</div>
+        </div>
+        <button class="btn-icon-sm" data-close-modal="relSearchModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="search-row">
+        <input class="storm-input" id="relSearchInput" type="text" data-i18n-placeholder="st_rel_ph" placeholder="CONTINUE, START, СТАТУС..."/>
+        <button class="btn-3d btn-primary btn-sm" id="btnRelRun" type="button" data-i18n="search">Найти</button>
+        <button class="btn-3d btn-cyan btn-sm" id="btnRelAuto" type="button" data-i18n="st_rel_auto">Авто-поиск</button>
+      </div>
+      <div id="relSearchResults" class="rel-results"></div>
+    </div>
+  </div>
+
+  <!-- Find & Replace Modal -->
+  <div class="modal-backdrop hidden" id="findReplModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 class="modal-title" data-i18n="st_find_replace">Найти и заменить</h3>
+        <button class="btn-icon-sm" data-close-modal="findReplModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="form-row"><label class="form-label" data-i18n="find_label">Найти</label><input class="storm-input" id="frFind" type="text"/></div>
+      <div class="form-row"><label class="form-label" data-i18n="repl_label">Заменить на</label><input class="storm-input" id="frRepl" type="text"/></div>
+      <div class="modal-actions">
+        <button class="btn-3d btn-ghost" data-close-modal="findReplModal" type="button" data-i18n="cancel">Отмена</button>
+        <button class="btn-3d btn-primary" id="btnFrApply" type="button" data-i18n="apply">Применить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Commit Modal -->
+  <div class="modal-backdrop hidden" id="commitModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 class="modal-title" data-i18n="st_commit_title">Сохранить контрольную точку</h3>
+        <button class="btn-icon-sm" data-close-modal="commitModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <input class="storm-input" id="commitMsgInput" type="text" data-i18n-placeholder="st_commit_ph" placeholder="Описание изменений..."/>
+      <div class="modal-actions">
+        <button class="btn-3d btn-ghost" data-close-modal="commitModal" type="button" data-i18n="cancel">Отмена</button>
+        <button class="btn-3d btn-primary" id="btnCommitSave" type="button" data-i18n="save">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manual Annotation Modal -->
+  <div class="modal-backdrop hidden" id="annotationModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title" data-i18n="ann_modal_title">Добавить ручную метку</h3>
+          <div class="modal-sub" id="annBboxMeta"></div>
+        </div>
+        <button class="btn-icon-sm" data-close-modal="annotationModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="form-row">
+        <label class="form-label" data-i18n="ann_modal_label">Описание ошибки</label>
+        <input class="storm-input" id="annCommentInput" type="text" data-i18n-placeholder="ann_modal_ph" placeholder="Опишите ошибку..."/>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-3d btn-ghost" data-close-modal="annotationModal" type="button" data-i18n="cancel">Отмена</button>
+        <button class="btn-3d btn-primary" id="btnSaveAnnotation" type="button" data-i18n="save">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rule Detail Modal -->
+  <div class="modal-backdrop hidden" id="ruleModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 class="modal-title" id="ruleModalTitle">STORM</h3>
+        <button class="btn-icon-sm" data-close-modal="ruleModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <pre class="rule-detail-pre" id="ruleModalBody"></pre>
+      <div class="modal-actions">
+        <button class="btn-3d btn-primary" data-close-modal="ruleModal" type="button" data-i18n="done">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3 class="modal-title" data-i18n="settings_title">Настройки STORM TRANSLATE GAMES AGENT</h3>
+        <button class="btn-icon-sm" data-close-modal="settingsModal" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="settings-body">
+        <div class="settings-grid">
+          <div class="form-row">
+            <label class="form-label" data-i18n="setting_language">Язык интерфейса</label>
+            <select class="storm-select" id="setLang">
+              <option value="ru">Русский</option><option value="en">English</option>
+              <option value="de">Deutsch</option><option value="fr">Français</option>
+              <option value="es">Español</option><option value="it">Italiano</option>
+              <option value="pt">Português</option><option value="zh">简体中文</option>
+              <option value="ja">日本語</option><option value="ko">한국어</option>
+              <option value="hi">हिन्दी</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label class="form-label" data-i18n="setting_font">Шрифт</label>
+            <select class="storm-select" id="setFont">
+              <option value="Inter">Inter Variable</option><option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+              <option value="Geist">Geist Sans</option><option value="Manrope">Manrope</option>
+              <option value="Outfit">Outfit</option><option value="Montserrat">Montserrat</option>
+              <option value="Rubik">Rubik</option><option value="Orbitron">Orbitron</option>
+              <option value="JetBrains Mono">JetBrains Mono</option><option value="Cascadia Code">Cascadia Code</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label class="form-label" data-i18n="setting_scale">Масштаб интерфейса</label>
+            <select class="storm-select" id="setScale">
+              <option value="auto">Auto</option><option value="85">85%</option><option value="100">100%</option>
+              <option value="110">110%</option><option value="125">125%</option><option value="150">150%</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label class="form-label" data-i18n="setting_target_level">Целевой уровень</label>
+            <select class="storm-select" id="setTargetLevel">
+              <option value="Q4">Q4 Release</option><option value="Q5">Q5 Gold</option><option value="Q6">Q6 Platinum</option>
+              <option value="Q7">Q7 Masterpiece</option><option value="Q8">Q8 Grandmaster</option>
+              <option value="Q9">Q9 Legend</option><option value="Q10">Q10 Ultra</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row"><label class="form-label" data-i18n="setting_theme">Тема оформления</label><div class="theme-chips" id="themeChips"></div></div>
+        <div class="form-row"><label class="form-label" data-i18n="setting_accent">Акцентный цвет</label><div class="accent-dots" id="accentDots"></div></div>
+        <div class="form-row-2">
+          <div class="form-row"><label class="form-label" data-i18n="setting_tools_dir">Папка инструментов</label><input class="storm-input" id="setToolsDir" type="text"/></div>
+          <div class="form-row"><label class="form-label" data-i18n="setting_lib_root">Библиотека игр</label><input class="storm-input" id="setTranslateRoot" type="text"/></div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-row"><label class="form-label">Python EXE</label><input class="storm-input" id="setPythonExe" type="text"/></div>
+          <div class="form-row"><label class="form-label">Antigravity CLI</label><input class="storm-input" id="setAgyExe" type="text"/></div>
+        </div>
+        <div class="toggle-row">
+          <label class="toggle-label"><input type="checkbox" id="setAlwaysOnTop"/> <span data-i18n="setting_top">Поверх всех окон</span></label>
+        </div>
+        <div class="settings-divider" data-i18n="tr_settings_title">Переводчик игр (ИИ / NMT)</div>
+        <div class="settings-grid">
+          <div class="form-row">
+            <label class="form-label" data-i18n="tr_provider_label">Движок перевода</label>
+            <select class="storm-select" id="setTrProvider">
+              <option value="auto">Auto (Best Available)</option>
+              <option value="gemini">Google Gemini 2.5 Pro/Flash</option>
+              <option value="claude">Anthropic Claude Sonnet/Opus</option>
+              <option value="openai">OpenAI GPT-4.1 / 4o</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="deepl">DeepL Free / Pro</option>
+              <option value="local_llm">Local LLM (Ollama / LM Studio)</option>
+              <option value="google_free">Google NMT (No Key Fallback)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label class="form-label" data-i18n="tr_model_label">Модель</label>
+            <input class="storm-input" id="setTrModel" type="text" placeholder="gemini-2.5-pro / claude-sonnet-4-5 / gpt-4.1"/>
+          </div>
+          <div class="form-row">
+            <label class="form-label" data-i18n="tr_src_lang">Язык оригинала</label>
+            <select class="storm-select" id="setTrSrcLang">
+              <option value="auto">Auto</option><option value="ja">日本語 (JA)</option><option value="en">English (EN)</option>
+              <option value="ru">Русский (RU)</option><option value="de">Deutsch (DE)</option><option value="fr">Français (FR)</option>
+              <option value="es">Español (ES)</option><option value="zh">中文 (ZH)</option><option value="ko">한국어 (KO)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label class="form-label" data-i18n="tr_tgt_lang">Целевой язык</label>
+            <select class="storm-select" id="setTrTgtLang">
+              <option value="ru">Русский (RU)</option><option value="en">English (EN)</option><option value="de">Deutsch (DE)</option>
+              <option value="fr">Français (FR)</option><option value="es">Español (ES)</option><option value="it">Italiano (IT)</option>
+              <option value="pt">Português (PT)</option><option value="zh">简体中文 (ZH)</option><option value="ja">日本語 (JA)</option>
+              <option value="ko">한국어 (KO)</option><option value="hi">हिन्दी (HI)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-row"><label class="form-label" data-i18n="tr_apikey_label">API ключ (или env переменная)</label><input class="storm-input" id="setTrApiKey" type="password" placeholder="AIza... / sk-... / :fx"/></div>
+          <div class="form-row"><label class="form-label" data-i18n="tr_endpoint_label">Endpoint (для Ollama / custom)</label><input class="storm-input" id="setTrEndpoint" type="text" placeholder="http://127.0.0.1:11434/v1/chat/completions"/></div>
+        </div>
+        <div class="toggle-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;gap:14px;flex-wrap:wrap;">
+            <label class="toggle-label"><input type="checkbox" id="setTrGlossary" checked/> <span data-i18n="tr_use_glossary">Учитывать GLOSSARY</span></label>
+            <label class="toggle-label"><input type="checkbox" id="setTrBytes" checked/> <span data-i18n="tr_respect_bytes">Лимит байтов</span></label>
+          </div>
+          <button class="btn-3d btn-cyan btn-sm" id="btnTestTranslator" type="button" data-i18n="tr_test_btn">Проверить переводчик</button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-3d btn-primary" data-close-modal="settingsModal" type="button" data-i18n="done">Готово</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Build Diagnostics Modal -->
+  <div class="modal-backdrop hidden" id="buildDiagModal">
+    <div class="modal-card modal-xl">
+      <div class="modal-head">
+        <h3 class="modal-title" id="buildDiagTitle" data-i18n="bd_title">Диагностика сборки</h3>
+        <div class="lb-tools">
+          <button class="btn-3d btn-primary btn-sm" id="btnCopyBuildDiag" type="button" data-i18n="bd_copy">Копировать диагностику</button>
+          <button class="btn-icon-sm" data-close-modal="buildDiagModal" type="button">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="buildDiagBody" style="display:flex;flex-direction:column;gap:10px;max-height:68vh;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <!-- Contact Sheet Modal -->
+  <div class="modal-backdrop hidden" id="sheetModal">
+    <div class="modal-card modal-xl">
+      <div class="modal-head">
+        <h3 class="modal-title" data-i18n="open_sheet">Сводный коллаж</h3>
+        <div class="lb-tools">
+          <button class="btn-3d btn-primary btn-sm" id="btnSheetCopyModal" type="button" data-i18n="copy_sheet">Коллаж</button>
+          <button class="btn-icon-sm" data-close-modal="sheetModal" type="button">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="sheet-wrap"><img id="sheetImg" src="" alt=""/></div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+  <script src="/i18n.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

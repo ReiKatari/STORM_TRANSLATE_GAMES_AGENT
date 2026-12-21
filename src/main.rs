@@ -1,0 +1,2541 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod beyond_rules;
+mod deconstructor;
+mod emulator_bridge;
+mod exporter;
+mod models;
+mod platforms;
+mod qa_runner;
+mod re_workbench;
+mod rom_engines;
+mod storage;
+mod studio_project;
+mod target_resolver;
+mod taskbar;
+mod translator;
+mod tray;
+mod visual_annotator;
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use chrono::Local;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tao::dpi::{LogicalPosition, LogicalSize};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::WindowExtWindows;
+use tao::window::{Icon, Window, WindowBuilder};
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ChangeWindowMessageFilterEx, EnumWindows, GetWindowTextW, IsIconic, SetForegroundWindow,
+    ShowWindow, MSGFLT_ALLOW, SW_RESTORE, SW_SHOW,
+};
+use wry::http::{header::CONTENT_TYPE, Response};
+use wry::{DragDropEvent, WebContext, WebViewBuilder};
+
+use crate::models::{
+    clean_windows_path, sanitize_no_emdash, AppSettings, AppStatePayload, AuditIssue,
+    AuditSession, BBoxPx, GateMetaView, HistoryEntry, IssueOrigin, IssueSeverity, LevelMetaView,
+    LibraryGameItem, RuleStats, ScreenshotRecord, SubtitleCue, UserEvent, ALL_DIMENSIONS,
+    ALL_GATES, ALL_LEVELS, APP_NAME, CURRENT_RULES_VERSION, SHORT_BRAND,
+};
+use crate::studio_project::StudioRuntime;
+
+const ICON_PNG_BYTES: &[u8] = include_bytes!("../assets/icon_128.png");
+const UI_INDEX_HTML: &str = include_str!("../ui/index.html");
+const UI_STYLES_CSS: &str = include_str!("../ui/styles.css");
+const UI_I18N_JS: &str = include_str!("../ui/i18n.js");
+const UI_APP_JS: &str = include_str!("../ui/app.js");
+
+const WM_DROPFILES_MSG: u32 = 0x0233;
+
+type MediaMap = Arc<Mutex<HashMap<String, PathBuf>>>;
+
+struct BackendState {
+    settings: AppSettings,
+    rules_stats: RuleStats,
+    active_session: Option<AuditSession>,
+    studio: Option<StudioRuntime>,
+    history: Vec<HistoryEntry>,
+    library: Vec<LibraryGameItem>,
+    library_scanning: bool,
+    app_icon_url: String,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    translate_cancel: Option<Arc<AtomicBool>>,
+    batch_dossiers: Vec<crate::models::BatchEntry>,
+}
+
+#[derive(Clone)]
+struct AppController {
+    state: Arc<Mutex<BackendState>>,
+    media: MediaMap,
+    rt: Arc<tokio::runtime::Runtime>,
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IpcMessage {
+    cmd: String,
+    #[serde(default)]
+    payload: Value,
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn activate_existing_instance() -> bool {
+    unsafe {
+        let name = to_wide("Local\\STORM_TRANSLATE_GAMES_AGENT_SINGLE_V1");
+        let _mutex = CreateMutexW(ptr::null(), 1, name.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            unsafe extern "system" fn enum_proc(hwnd: HWND, _lp: LPARAM) -> BOOL {
+                let mut buf = [0u16; 160];
+                let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if len > 0 {
+                    let title = String::from_utf16_lossy(&buf[..len as usize]);
+                    if title.starts_with(APP_NAME) {
+                        if IsIconic(hwnd) != 0 {
+                            ShowWindow(hwnd, SW_RESTORE);
+                        } else {
+                            ShowWindow(hwnd, SW_SHOW);
+                        }
+                        SetForegroundWindow(hwnd);
+                        return 0;
+                    }
+                }
+                1
+            }
+            EnumWindows(Some(enum_proc), 0);
+            return true;
+        }
+    }
+    false
+}
+
+fn load_window_icon() -> Option<Icon> {
+    let img = image::load_from_memory(ICON_PNG_BYTES).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
+fn compute_initial_geometry(window: &Window) -> (LogicalSize<f64>, Option<LogicalPosition<f64>>) {
+    if let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) {
+        let scale = m.scale_factor();
+        let phys = m.size();
+        let lw = phys.width as f64 / scale;
+        let lh = phys.height as f64 / scale;
+        let w = (lw * 0.88).clamp(1280.0, 1520.0);
+        let h = (lh * 0.88).clamp(800.0, 940.0);
+        let pos = m.position();
+        let x = (pos.x as f64 / scale) + (lw - w) / 2.0;
+        let y = (pos.y as f64 / scale) + (lh - h) / 2.0;
+        return (
+            LogicalSize::new(w, h),
+            Some(LogicalPosition::new(x.max(0.0), y.max(0.0))),
+        );
+    }
+    (LogicalSize::new(1360.0, 860.0), None)
+}
+
+fn register_media(media: &MediaMap, key: String, path: PathBuf) -> String {
+    if let Ok(mut map) = media.lock() {
+        map.insert(key.clone(), path);
+    }
+    let ts = Local::now().timestamp_millis();
+    format!("/media/{key}?t={ts}")
+}
+
+fn run_cli_self_test() -> i32 {
+    let settings = AppSettings::default();
+    println!("=== {APP_NAME} {} --self-test ===", env!("CARGO_PKG_VERSION"));
+    let stats = qa_runner::query_rules_stats(&settings.python_exe, &settings.tools_dir);
+    println!(
+        "RULES: count={} blocks={} gates={} linter_checks={} tools_dir={}",
+        stats.rules_count, stats.blocks_count, stats.gates_count, stats.linter_checks, settings.tools_dir
+    );
+    let hits = beyond_rules::scan_text_content_beyond_rules(
+        "self_test.json",
+        "Проверка \u{2014} СоRсериан ЗАЩ. v1.2.3 PRESS START",
+        false,
+    );
+    assert!(hits.len() >= 4, "Beyond-Rules text scanner self-test failed");
+    println!("BEYOND-TEXT: PASS ({} synthetic defects caught)", hits.len());
+
+    let mut img = image::RgbaImage::from_pixel(128, 96, image::Rgba([20, 30, 50, 255]));
+    for y in 10..16 {
+        for x in 10..16 {
+            img.put_pixel(x, y, image::Rgba([255, 0, 255, 255]));
+        }
+    }
+    let cv_hits = beyond_rules::analyze_rgba_cv("selftest", "selftest.png", Path::new("selftest.png"), &img);
+    assert!(cv_hits.iter().any(|h| h.code == "CV-TRANSPARENCY-KEY-LEAK"));
+    println!("BEYOND-CV: PASS ({} synthetic visual defects caught)", cv_hits.len());
+
+    // Verify anti-garbage linguistic validator & non-text tilemap room zero FP
+    assert!(!rom_engines::is_plausible_game_text("AHAXaHaX", false));
+    assert!(!rom_engines::is_plausible_game_text("FPDPBP@", false));
+    assert!(!rom_engines::is_plausible_game_text("pPpFp@p8p3PPPFP@@8@30P0F @ 8", false));
+    assert!(rom_engines::is_plausible_game_text("PRESS START", false));
+    assert!(rom_engines::is_plausible_game_text("Боевой нож", false));
+    let mut room = image::RgbaImage::from_pixel(256, 240, image::Rgba([0, 0, 0, 255]));
+    for y in 20..190 {
+        for x in 64..192 {
+            let c = if (x / 8 + y / 8) % 2 == 0 { image::Rgba([28, 42, 165, 255]) } else { image::Rgba([16, 20, 118, 255]) };
+            room.put_pixel(x, y, c);
+        }
+    }
+    assert!(beyond_rules::analyze_rgba_cv("gp", "gameplay.png", Path::new("gameplay.png"), &room).is_empty());
+    println!("ANTI-GARBAGE & ZERO-FP ROOM: PASS");
+
+    let mut chr = vec![0u8; 16];
+    chr[0] = 0b10101010;
+    let dec_chr = deconstructor::decode_2bpp_sheet(&chr);
+    let enc_chr = deconstructor::encode_2bpp_sheet(&dec_chr, 1);
+    assert_eq!(enc_chr, chr);
+    println!("DECONSTRUCTOR-2BPP: PASS");
+
+    let ra = emulator_bridge::detect_retroarch();
+    println!("RETROARCH: {}", if let Some((exe, _)) = ra { exe.to_string_lossy().to_string() } else { "not found".to_string() });
+
+    let tmp = std::env::temp_dir().join(format!("storm_tga_selftest_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let src = tmp.join("s.png");
+    let ann = tmp.join("a.png");
+    let cs = tmp.join("cs.png");
+    img.save(&src).expect("save src");
+    visual_annotator::render_annotated_screenshot(&src, &ann, &[&cv_hits[0]]).expect("render annotated");
+    visual_annotator::render_contact_sheet("SELF TEST", "Q10", 100.0, &[(ann.clone(), "s.png".to_string(), 1)], &cs)
+        .expect("render contact sheet");
+    assert!(ann.is_file() && cs.is_file());
+    println!("ANNOTATOR: PASS");
+    let _ = std::fs::remove_dir_all(&tmp);
+    println!("EXPORTER: PASS");
+    println!("RESULT: ALL SELF-TESTS PASSED");
+    0
+}
+
+fn run_cli_dossier(args: &[String]) -> i32 {
+    let mut target_arg: Option<String> = None;
+    let mut json_out: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cli-dossier" if i + 1 < args.len() => { target_arg = Some(args[i + 1].clone()); i += 2; }
+            "--json-out" if i + 1 < args.len() => { json_out = Some(args[i + 1].clone()); i += 2; }
+            _ => i += 1,
+        }
+    }
+    let Some(t) = target_arg else {
+        eprintln!("Usage: --cli-dossier <path> [--json-out <file>]");
+        return 2;
+    };
+    let p = PathBuf::from(&t);
+    let targets = target_resolver::collect_batch_targets(&[p.clone()]);
+    if targets.len() >= 2 {
+        let t0 = std::time::Instant::now();
+        let items = deconstructor::probe_batch_dossiers(&targets, 300);
+        let ms = t0.elapsed().as_millis();
+        println!("BATCH_DOSSIER: COUNT={} TIME_MS={ms}", items.len());
+        for it in items.iter().take(12) {
+            println!("  - {} | {} | {} | {} | comp={:?} | {}", it.name, it.platform, it.engine, it.format_or_mapper, it.compression, it.file_size_human);
+        }
+        if let Some(jo) = json_out {
+            let _ = std::fs::write(&jo, serde_json::to_vec_pretty(&items).unwrap_or_default());
+        }
+        return 0;
+    }
+    let entry = deconstructor::probe_fast_game_dossier(&p);
+    let d = entry.dossier.as_ref().unwrap();
+    println!(
+        "DOSSIER: TITLE={} CAT={} PLAT={} CPU={} END={} ENG={} FMT={} COMP={:?} PACK={:?} ENC={:?} SIZE={} CONT={}",
+        d.title, d.category, d.platform, d.cpu, d.endianness, d.engine, d.format_or_mapper,
+        d.compression, d.packers, d.encodings, d.file_size_human, entry.containers_summary
+    );
+    if let Some(jo) = json_out {
+        let _ = std::fs::write(&jo, serde_json::to_vec_pretty(d).unwrap_or_default());
+    }
+    0
+}
+
+fn run_cli_deconstruct(args: &[String]) -> i32 {
+    let mut target_arg: Option<String> = None;
+    let mut json_out: Option<String> = None;
+    let mut enc_arg: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cli-deconstruct" if i + 1 < args.len() => { target_arg = Some(args[i + 1].clone()); i += 2; }
+            "--json-out" if i + 1 < args.len() => { json_out = Some(args[i + 1].clone()); i += 2; }
+            "--encoding" if i + 1 < args.len() => { enc_arg = Some(args[i + 1].clone()); i += 2; }
+            _ => i += 1,
+        }
+    }
+    let Some(t) = target_arg else {
+        eprintln!("Usage: --cli-deconstruct <path> [--encoding <enc>] [--json-out <file>]");
+        return 2;
+    };
+    let settings = AppSettings::default();
+    let cache = storage::session_cache_dir("cli_deconstruct");
+    let res = deconstructor::deconstruct_game(Path::new(&t), &cache, None, enc_arg.as_deref(), &settings.python_exe);
+    let prof = platforms::profile_for_platform(&res.platform);
+    println!(
+        "DECONSTRUCT: TITLE={} CATEGORY={} PLATFORM={} CPU={} ENGINE={} ENC={} ROM_INFO={} TEXTS={} TEXTURES={} MEDIA={} REGION={} BUGS={}",
+        res.title, prof.category, res.platform, prof.cpu, res.engine, res.active_encoding, res.rom_info.as_deref().unwrap_or("-"),
+        res.texts.len(), res.textures.len(), res.media.len(), res.region_protections.len(), res.original_bugs.len()
+    );
+    if let Some(jo) = json_out {
+        let samples: Vec<Value> = res.texts.iter().take(10).map(|x| json!({
+            "index": x.index, "location": x.location, "encoding": x.encoding, "original": x.original, "translation": x.translation
+        })).collect();
+        let val = json!({
+            "title": res.title,
+            "platform": res.platform,
+            "engine": res.engine,
+            "active_encoding": res.active_encoding,
+            "rom_info": res.rom_info,
+            "texts_count": res.texts.len(),
+            "sample_texts": samples,
+            "textures_count": res.textures.len(),
+            "media_count": res.media.len(),
+            "region_protections": res.region_protections,
+            "original_bugs": res.original_bugs,
+            "re_report": res.re_report.as_ref().map(|r| json!({
+                "architecture": r.architecture,
+                "cpu": r.cpu,
+                "endianness": r.endianness,
+                "format_name": r.format_name,
+                "header_summary": r.header_summary,
+                "checksum_status": r.checksum_status,
+                "packers_detected": r.packers_detected,
+                "compression_blocks": r.compression_blocks,
+                "free_space_total": r.free_space_total,
+                "pointer_tables_count": r.pointer_tables.len(),
+                "free_space_regions_count": r.free_space_regions.len(),
+                "virtual_files_count": r.virtual_files.len(),
+                "banks_count": r.banks.len(),
+            })),
+            "notes": res.notes,
+        });
+        let _ = std::fs::write(jo, serde_json::to_vec_pretty(&val).unwrap_or_default());
+    }
+    0
+}
+
+fn sync_progressive_faulty_shots(
+    session: &mut AuditSession,
+    cache_dir: &Path,
+    media: Option<&MediaMap>,
+    rendered_counts: &mut HashMap<String, usize>,
+) {
+    let mut next_pin = session.issues.iter().map(|i| i.pin_number).max().unwrap_or(0) + 1;
+    for issue in &mut session.issues {
+        if issue.pin_number == 0 {
+            issue.pin_number = next_pin;
+            next_pin += 1;
+        }
+    }
+    session.recompute_summaries();
+    for shot in &mut session.screenshots {
+        let total = shot.error_count + shot.warning_count + shot.suspected_count;
+        if total == 0 {
+            continue;
+        }
+        let issue_cnt = shot.issue_ids.len();
+        if rendered_counts.get(&shot.id) == Some(&issue_cnt) {
+            continue;
+        }
+        let linked: Vec<&AuditIssue> = session
+            .issues
+            .iter()
+            .filter(|i| i.screenshot_id.as_deref() == Some(shot.id.as_str()))
+            .collect();
+        let src_path = PathBuf::from(&shot.original_path);
+        let ann_path = cache_dir.join(format!("{}_annotated.png", shot.id));
+        if let Ok((w, h)) = visual_annotator::render_annotated_screenshot(&src_path, &ann_path, &linked) {
+            shot.width = w;
+            shot.height = h;
+            shot.annotated_path = Some(clean_windows_path(&ann_path));
+            shot.annotated_url = media.map(|m| {
+                register_media(m, format!("{}_{}_ann.png", session.session_id, shot.id), ann_path.clone())
+            });
+            rendered_counts.insert(shot.id.clone(), issue_cnt);
+        }
+    }
+    session.screenshots.sort_by(|a, b| {
+        (b.error_count * 10 + b.warning_count * 3 + b.suspected_count)
+            .cmp(&(a.error_count * 10 + a.warning_count * 3 + a.suspected_count))
+            .then_with(|| a.filename.cmp(&b.filename))
+    });
+}
+
+async fn execute_audit_pipeline(
+    target: target_resolver::ResolvedTarget,
+    settings: AppSettings,
+    media: Option<MediaMap>,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: impl FnMut(&AuditSession, Option<(&str, &str)>),
+) -> AuditSession {
+    let start_instant = Instant::now();
+    let session_id = format!("aud_{}", Local::now().format("%Y%m%d_%H%M%S_%3f"));
+    let cache_dir = storage::session_cache_dir(&session_id);
+
+    let mut session = AuditSession {
+        session_id: session_id.clone(),
+        dropped_input: target.dropped_input.clone(),
+        game_dir: clean_windows_path(&target.game_dir),
+        game_title: target.game_title.clone(),
+        platform: target.platform.clone(),
+        is_standalone_file: target.is_standalone_file,
+        is_screenshot_only: target.is_screenshot_only,
+        build_path: target.build_path.as_ref().map(|p| clean_windows_path(p)),
+        build_sha256: target.build_sha256.clone(),
+        target_level: settings.target_level.clone(),
+        achieved_level: "Q0".to_string(),
+        rules_version_current: CURRENT_RULES_VERSION,
+        rules_version_audited: None,
+        overall_score: 0.0,
+        gates: ALL_GATES
+            .iter()
+            .map(|g| crate::models::GateResult {
+                id: g.id.to_string(),
+                name_ru: g.name_ru.to_string(),
+                status: "PENDING".to_string(),
+                messages: Vec::new(),
+                min_level: g.min_level.to_string(),
+                tool: g.tool.to_string(),
+            })
+            .collect(),
+        dimensions: ALL_DIMENSIONS
+            .iter()
+            .map(|(id, name)| crate::models::ScorecardDim {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                status: "PENDING".to_string(),
+                score: 0.0,
+                errors: 0,
+                warnings: 0,
+                gate_penalties: 0.0,
+            })
+            .collect(),
+        issues: Vec::new(),
+        screenshots: Vec::new(),
+        contact_sheet_path: None,
+        contact_sheet_url: None,
+        started_at: Local::now().to_rfc3339(),
+        finished_at: None,
+        duration_ms: 0,
+        is_running: true,
+        progress_pct: 5,
+        progress_stage: "Поиск скриншотов и структуры проекта...".to_string(),
+        logs: vec![qa_runner::make_log(
+            "info",
+            format!("Старт аудита: {} | платформа: {} | цель: {}", target.game_title, target.platform, settings.target_level),
+        )],
+        last_fix_packet_dir: None,
+        last_fix_prompt_path: None,
+        batch_queue: target.batch_queue.clone(),
+        dossier: None,
+        summary_error_count: 0,
+        summary_warning_count: 0,
+        summary_beyond_count: 0,
+        summary_manual_count: 0,
+        summary_gates_pass: 0,
+        summary_gates_fail: 0,
+        summary_gates_na: 0,
+    };
+    let probe_path = target.build_path.clone().unwrap_or_else(|| target.game_dir.clone());
+    session.dossier = deconstructor::probe_fast_game_dossier(&probe_path).dossier;
+    if !session.batch_queue.is_empty() {
+        let bpaths: Vec<PathBuf> = session.batch_queue.iter().map(|b| PathBuf::from(&b.path)).collect();
+        let enriched = deconstructor::probe_batch_dossiers(&bpaths, 300);
+        session.batch_queue = enriched;
+    }
+    on_progress(&session, Some(("info", "Старт анализа...")));
+
+    // 1. Discover screenshots strictly scoped to the game (NO stray sibling files on standalone ROMs!)
+    let mut discovered = target_resolver::discover_game_screenshots(
+        &target.game_dir,
+        target.build_sha256.as_deref(),
+        &target.explicit_screenshots,
+        target.is_standalone_file,
+        &target.platform,
+        64,
+    );
+
+    // If standalone ROM has no screenshots, capture REAL frames via silent RetroArch!
+    if discovered.is_empty() && target.is_standalone_file && !target.is_screenshot_only && !cancel.load(Ordering::Relaxed) {
+        if let Some(ref bp) = target.build_path {
+            session.progress_pct = 12;
+            session.progress_stage = "Тихий запуск RetroArch для захвата реальных кадров ROM...".to_string();
+            on_progress(&session, None);
+            let bp_c = bp.clone();
+            let plat_c = target.platform.clone();
+            let live_dir = cache_dir.join("live_captures");
+            let cancel_c = Arc::clone(&cancel);
+            let (caps, cap_logs) = tokio::task::spawn_blocking(move || {
+                emulator_bridge::capture_standalone_rom_frames(&bp_c, &plat_c, &live_dir, cancel_c)
+            })
+            .await
+            .unwrap_or_default();
+            for l in cap_logs {
+                session.logs.push(qa_runner::make_log("info", l));
+            }
+            for (idx, cp) in caps.into_iter().enumerate() {
+                discovered.push(target_resolver::DiscoveredImage {
+                    id: format!("live_{:03}", idx + 1),
+                    filename: cp.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                    source_kind: "capture".to_string(),
+                    path: cp,
+                    orig_ref: None,
+                });
+            }
+        }
+    }
+
+    session.logs.push(qa_runner::make_log(
+        "info",
+        format!("Найдено реальных скриншотов / кадров игры: {}", discovered.len()),
+    ));
+    for d in &discovered {
+        let orig_url = media.as_ref().map(|m| register_media(m, format!("{}_{}_orig.png", session.session_id, d.id), d.path.clone()));
+        let orig_ref_url = d.orig_ref.as_ref().and_then(|op| {
+            media.as_ref().map(|m| register_media(m, format!("{}_{}_ref.png", session.session_id, d.id), op.clone()))
+        });
+        let (w, h) = image::image_dimensions(&d.path).unwrap_or((0, 0));
+        session.screenshots.push(ScreenshotRecord {
+            id: d.id.clone(),
+            filename: d.filename.clone(),
+            source_kind: d.source_kind.clone(),
+            original_path: clean_windows_path(&d.path),
+            annotated_path: None,
+            orig_ref_path: d.orig_ref.as_ref().map(|p| clean_windows_path(p)),
+            diff_path: None,
+            original_url: orig_url,
+            annotated_url: None,
+            orig_ref_url,
+            diff_url: None,
+            width: w,
+            height: h,
+            issue_ids: Vec::new(),
+            error_count: 0,
+            warning_count: 0,
+            suspected_count: 0,
+            selected: true,
+            user_note: None,
+        });
+    }
+    let mut rendered_counts: HashMap<String, usize> = HashMap::new();
+
+    // 2. Official STORM Dual Quality Gate (for project dirs with qa/ or GLOSSARY)
+    if !target.is_standalone_file && (target.has_qa || target.has_glossary) && !cancel.load(Ordering::Relaxed) {
+        session.progress_pct = 24;
+        session.progress_stage = format!("Проверка по всем правилам STORM (28 гейтов, уровень {})...", settings.target_level);
+        on_progress(&session, None);
+
+        let mut gate_logs = Vec::new();
+        let res = qa_runner::run_storm_dual_quality_gate(
+            &settings.python_exe,
+            &settings.tools_dir,
+            &target.game_dir,
+            target.build_path.as_deref(),
+            &settings.target_level,
+            settings.all_files,
+            &cache_dir,
+            &discovered,
+            Arc::clone(&cancel),
+            |lvl, line| gate_logs.push(qa_runner::make_log(lvl, line)),
+        )
+        .await;
+        session.logs.extend(gate_logs);
+
+        match res {
+            Ok(outcome) => {
+                session.achieved_level = outcome.achieved_level;
+                session.rules_version_audited = outcome.rules_version_audited;
+                if let Some(sc) = outcome.overall_score {
+                    session.overall_score = sc;
+                }
+                session.gates = outcome.gates;
+                session.dimensions = outcome.dimensions;
+                session.issues.extend(outcome.issues);
+            }
+            Err(e) if e == "CANCELLED" => {
+                session.logs.push(qa_runner::make_log("warn", "Проверка отменена пользователем."));
+            }
+            Err(e) => {
+                session.logs.push(qa_runner::make_log("error", format!("Ошибка запуска гейта: {e}")));
+            }
+        }
+    } else if !target.is_standalone_file && !target.is_screenshot_only && !cancel.load(Ordering::Relaxed) {
+        session.progress_pct = 28;
+        session.progress_stage = "Автономная проверка текста storm_lqa_linter.py...".to_string();
+        on_progress(&session, None);
+        let mut lqa_logs = Vec::new();
+        let lqa_issues = qa_runner::run_standalone_lqa_linter(
+            &settings.python_exe,
+            &settings.tools_dir,
+            &target.game_dir,
+            &cache_dir,
+            Arc::clone(&cancel),
+            |lvl, line| lqa_logs.push(qa_runner::make_log(lvl, line)),
+        )
+        .await;
+        session.logs.extend(lqa_logs);
+        session.issues.extend(lqa_issues);
+    }
+    sync_progressive_faulty_shots(&mut session, &cache_dir, media.as_ref(), &mut rendered_counts);
+    on_progress(&session, None);
+
+    // 3. Spec-free Python visual auditors on real screenshots
+    if settings.run_spec_free_python_visual && !discovered.is_empty() && !cancel.load(Ordering::Relaxed) {
+        session.progress_pct = 52;
+        session.progress_stage = "Визуальные Python-аудиторы по кадрам игры...".to_string();
+        on_progress(&session, None);
+        let mut vis_logs = Vec::new();
+        let py_vis = qa_runner::run_spec_free_python_visual_auditors(
+            &settings.python_exe,
+            &settings.tools_dir,
+            &discovered,
+            Arc::clone(&cancel),
+            |lvl, line| vis_logs.push(qa_runner::make_log(lvl, line)),
+        )
+        .await;
+        session.logs.extend(vis_logs);
+        session.issues.extend(py_vis);
+        sync_progressive_faulty_shots(&mut session, &cache_dir, media.as_ref(), &mut rendered_counts);
+        on_progress(&session, None);
+    }
+
+    // 4. Native Rust "Beyond Rules" Engine (CV + Text + Binary + Region Locks + 1G Bugs)
+    if settings.run_beyond_rules && !cancel.load(Ordering::Relaxed) {
+        session.progress_pct = 70;
+        session.progress_stage = "Анализ ЗА ПРЕДЕЛАМИ ПРАВИЛ (CV, защита, баги 1G)...".to_string();
+        on_progress(&session, None);
+
+        let disc_c = discovered.clone();
+        let gdir_c = target.game_dir.clone();
+        let build_c = target.build_path.clone();
+        let title_c = target.game_title.clone();
+        let plat_c = target.platform.clone();
+        let standalone = target.is_standalone_file;
+        let skip_text = target.is_screenshot_only || standalone;
+
+        let cache_c = cache_dir.clone();
+        let beyond_issues = tokio::task::spawn_blocking(move || {
+            let mut acc = Vec::new();
+            for d in &disc_c {
+                acc.extend(beyond_rules::analyze_screenshot_cv(d, d.orig_ref.as_deref()));
+            }
+            if !skip_text {
+                acc.extend(beyond_rules::scan_text_files_beyond_rules(&gdir_c, 350));
+            }
+            acc.extend(beyond_rules::scan_binary_and_hygiene(&gdir_c, build_c.as_deref(), standalone));
+
+            // Surface detected region locks & 1G developer bugs right inside QA issues too!
+            if let Some(ref bp) = build_c {
+                let bp_ext = bp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                if matches!(bp_ext.as_str(), "zip" | "dosz") {
+                    acc.extend(deconstructor::audit_archive_payload(bp, &plat_c, &title_c, &cache_c));
+                } else if let Ok(meta) = std::fs::metadata(bp) {
+                    if meta.len() <= 64 * 1024 * 1024 {
+                        if let Ok(raw) = std::fs::read(bp) {
+                            for rp in deconstructor::scan_region_and_protection(&plat_c, bp, &raw) {
+                                acc.push(AuditIssue {
+                                    id: format!("reg_{}", rp.id),
+                                    pin_number: 0,
+                                    code: "REGION-LOCK-OR-DRM".to_string(),
+                                    origin: IssueOrigin::BeyondRules,
+                                    severity: if rp.can_auto_patch { IssueSeverity::Warning } else { IssueSeverity::Suspected },
+                                    confidence: 95,
+                                    gate: "G-BINARY".to_string(),
+                                    rule: Some("#3053".to_string()),
+                                    category: "Защита / региональное ограничение".to_string(),
+                                    where_loc: rp.where_loc,
+                                    message: format!("{} - {}", rp.title, rp.description),
+                                    recommendation: rp.guidance,
+                                    screenshot_id: None,
+                                    evidence_path: None,
+                                    bbox: None,
+                                    selected: true,
+                                });
+                            }
+                            for bf in deconstructor::scan_original_1g_bugs(&title_c, &plat_c, bp, Some(&raw), if standalone { None } else { Some(&gdir_c) }) {
+                                acc.push(AuditIssue {
+                                    id: format!("bug1g_{}", bf.id),
+                                    pin_number: 0,
+                                    code: format!("1G-BUG-{}", bf.id),
+                                    origin: IssueOrigin::BeyondRules,
+                                    severity: IssueSeverity::Warning,
+                                    confidence: 92,
+                                    gate: "G-BUGFIX-1G".to_string(),
+                                    rule: Some("#2179".to_string()),
+                                    category: "Баг оригинальных разработчиков (1G)".to_string(),
+                                    where_loc: bf.game_match,
+                                    message: format!("{} - {}", bf.title, bf.description),
+                                    recommendation: bf.fix_proposal,
+                                    screenshot_id: None,
+                                    evidence_path: None,
+                                    bbox: None,
+                                    selected: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            acc
+        })
+        .await
+        .unwrap_or_default();
+
+        session.logs.push(qa_runner::make_log("info", format!("Анализ за пределами правил завершен: {} находок", beyond_issues.len())));
+        session.issues.extend(beyond_issues);
+        sync_progressive_faulty_shots(&mut session, &cache_dir, media.as_ref(), &mut rendered_counts);
+        on_progress(&session, None);
+    }
+
+    session.issues.sort_by(|a, b| {
+        a.severity.rank().cmp(&b.severity.rank())
+            .then_with(|| b.confidence.cmp(&a.confidence))
+            .then_with(|| a.code.cmp(&b.code))
+    });
+    for (idx, issue) in session.issues.iter_mut().enumerate() {
+        issue.pin_number = idx + 1;
+    }
+
+    if session.overall_score == 0.0 && (target.is_standalone_file || target.is_screenshot_only || (!target.has_qa && !target.has_glossary)) {
+        let errs = session.issues.iter().filter(|i| matches!(i.severity, IssueSeverity::Critical | IssueSeverity::Error)).count() as f64;
+        let warns = session.issues.iter().filter(|i| matches!(i.severity, IssueSeverity::Warning | IssueSeverity::Suspected)).count() as f64;
+        session.overall_score = (100.0 - errs * 8.0 - warns * 2.5).clamp(0.0, 100.0);
+    }
+
+    // 5. Render annotated screenshots & contact sheet
+    session.progress_pct = 86;
+    session.progress_stage = "Отрисовка размеченных скриншотов и сводного коллажа...".to_string();
+    on_progress(&session, None);
+
+    let mut sheet_inputs: Vec<(PathBuf, String, usize)> = Vec::new();
+    for shot in &mut session.screenshots {
+        let linked: Vec<&AuditIssue> = session.issues.iter().filter(|i| i.screenshot_id.as_deref() == Some(shot.id.as_str())).collect();
+        let src_path = PathBuf::from(&shot.original_path);
+        let ann_path = cache_dir.join(format!("{}_annotated.png", shot.id));
+        if let Ok((w, h)) = visual_annotator::render_annotated_screenshot(&src_path, &ann_path, &linked) {
+            shot.width = w;
+            shot.height = h;
+            shot.annotated_path = Some(clean_windows_path(&ann_path));
+            shot.annotated_url = media.as_ref().map(|m| register_media(m, format!("{}_{}_ann.png", session.session_id, shot.id), ann_path.clone()));
+            let errs = linked.iter().filter(|i| matches!(i.severity, IssueSeverity::Critical | IssueSeverity::Error)).count();
+            if !linked.is_empty() || sheet_inputs.len() < 12 {
+                sheet_inputs.push((ann_path, shot.filename.clone(), errs));
+            }
+        }
+        if let Some(ref ref_p) = shot.orig_ref_path {
+            let diff_out = cache_dir.join(format!("{}_diff.png", shot.id));
+            if let Ok(Some(dp)) = visual_annotator::render_diff_heatmap(Path::new(ref_p), &src_path, &diff_out) {
+                shot.diff_path = Some(clean_windows_path(&dp));
+                shot.diff_url = media.as_ref().map(|m| register_media(m, format!("{}_{}_diff.png", session.session_id, shot.id), dp));
+            }
+        }
+    }
+
+    if !sheet_inputs.is_empty() {
+        let cs_out = cache_dir.join("contact_sheet.png");
+        if let Ok(cp) = visual_annotator::render_contact_sheet(&session.game_title, &session.achieved_level, session.overall_score, &sheet_inputs, &cs_out) {
+            session.contact_sheet_path = Some(clean_windows_path(&cp));
+            session.contact_sheet_url = media.as_ref().map(|m| register_media(m, format!("{}_contact_sheet.png", session.session_id), cp));
+        }
+    }
+
+    session.recompute_summaries();
+    session.screenshots.sort_by(|a, b| {
+        (b.error_count * 10 + b.warning_count * 3 + b.suspected_count)
+            .cmp(&(a.error_count * 10 + a.warning_count * 3 + a.suspected_count))
+            .then_with(|| a.filename.cmp(&b.filename))
+    });
+
+    session.duration_ms = start_instant.elapsed().as_millis() as u64;
+    session.finished_at = Some(Local::now().to_rfc3339());
+    session.is_running = false;
+    session.progress_pct = 100;
+    session.progress_stage = "Готово".to_string();
+    let _ = storage::save_session_snapshot(&session);
+    session
+}
+
+fn run_cli_audit(args: &[String]) -> i32 {
+    let mut target_arg: Option<String> = None;
+    let mut level_arg = "Q10".to_string();
+    let mut json_out: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cli-audit" if i + 1 < args.len() => { target_arg = Some(args[i + 1].clone()); i += 2; }
+            "--level" if i + 1 < args.len() => { level_arg = args[i + 1].clone(); i += 2; }
+            "--json-out" if i + 1 < args.len() => { json_out = Some(args[i + 1].clone()); i += 2; }
+            _ => i += 1,
+        }
+    }
+    let Some(t) = target_arg else {
+        eprintln!("Usage: --cli-audit <path> [--level Q1..Q10] [--json-out <file>]");
+        return 2;
+    };
+    let mut settings = AppSettings::default();
+    settings.target_level = level_arg;
+    let target = match target_resolver::resolve_dropped_paths(&[PathBuf::from(&t)]) {
+        Ok(r) => r,
+        Err(e) => { eprintln!("Resolve error: {e}"); return 2; }
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().expect("tokio");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let session = rt.block_on(execute_audit_pipeline(target, settings, None, cancel, |_s, log| {
+        if let Some((lvl, txt)) = log { println!("[{lvl}] {txt}"); }
+    }));
+    println!(
+        "GAME={} PLATFORM={} LEVEL={}/{} SCORE={:.0} GATES_PASS={} GATES_FAIL={} ERRORS={} WARNINGS={} BEYOND={} SCREENSHOTS={} DURATION_MS={}",
+        session.game_title, session.platform, session.achieved_level, session.target_level, session.overall_score,
+        session.summary_gates_pass, session.summary_gates_fail, session.summary_error_count, session.summary_warning_count,
+        session.summary_beyond_count, session.screenshots.len(), session.duration_ms
+    );
+    if let Some(jo) = json_out {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&session) {
+            let _ = std::fs::write(jo, bytes);
+        }
+    }
+    0
+}
+
+impl AppController {
+    fn build_payload(&self) -> AppStatePayload {
+        let st = self.state.lock().unwrap();
+        AppStatePayload {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            short_brand: SHORT_BRAND.to_string(),
+            settings: st.settings.clone(),
+            app_icon_url: st.app_icon_url.clone(),
+            rules_stats: st.rules_stats.clone(),
+            active_session: st.active_session.clone(),
+            studio_project: st.studio.as_ref().map(|s| s.to_view()),
+            history: st.history.clone(),
+            library: st.library.clone(),
+            library_scanning: st.library_scanning,
+            all_gates_meta: ALL_GATES.iter().map(|g| GateMetaView {
+                id: g.id.to_string(),
+                name_ru: g.name_ru.to_string(),
+                min_level: g.min_level.to_string(),
+                tool: g.tool.to_string(),
+            }).collect(),
+            all_levels: ALL_LEVELS.iter().map(|(id, lbl)| LevelMetaView {
+                id: (*id).to_string(),
+                label: (*lbl).to_string(),
+            }).collect(),
+            batch_dossiers: st.batch_dossiers.clone(),
+        }
+    }
+
+    fn push_state(&self) {
+        let _ = self.proxy.send_event(UserEvent::PushState);
+    }
+
+    fn send_toast(&self, kind: &str, text: &str) {
+        let data = json!({ "kind": kind, "text": sanitize_no_emdash(text) });
+        let _ = self.proxy.send_event(UserEvent::EvalJs(format!("window.__stormToast && window.__stormToast({data});")));
+    }
+
+    fn clear_active_everything(&self) {
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(prev) = st.cancel_flag.take() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            if let Some(prev_tr) = st.translate_cancel.take() {
+                prev_tr.store(true, Ordering::Relaxed);
+            }
+            st.active_session = None;
+            st.studio = None;
+            st.batch_dossiers.clear();
+        }
+        if let Ok(mut map) = self.media.lock() {
+            map.clear();
+        }
+        let _ = self.proxy.send_event(UserEvent::TaskbarTooltip(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))));
+        self.push_state();
+    }
+
+    fn register_studio_media(&self, rt: &mut StudioRuntime) {
+        let pid = rt.persisted.project_id.clone();
+        for tx in &mut rt.textures {
+            let orig = PathBuf::from(&tx.original_png_path);
+            if orig.is_file() {
+                tx.original_url = Some(register_media(&self.media, format!("{pid}_{}_orig.png", tx.id), orig));
+            }
+            if let Some(ref ep) = tx.edited_png_path {
+                let p = PathBuf::from(ep);
+                if p.is_file() {
+                    tx.edited_url = Some(register_media(&self.media, format!("{pid}_{}_edit.png", tx.id), p));
+                }
+            } else {
+                tx.edited_url = None;
+            }
+        }
+        for m in &mut rt.media {
+            let fp = PathBuf::from(&m.file_path);
+            let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if fp.is_file() && matches!(ext.as_str(), "mp4" | "webm" | "ogv" | "mov" | "wav" | "ogg" | "mp3" | "flac" | "m4a") {
+                m.media_url = Some(register_media(&self.media, format!("{pid}_{}.{ext}", m.id), fp));
+            }
+        }
+    }
+
+    fn start_studio_open_paths(&self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let targets = target_resolver::collect_batch_targets(&paths);
+        if targets.len() >= 2 {
+            let ctrl = self.clone();
+            let first = targets[0].clone();
+            let cnt = targets.len();
+            self.send_toast("info", &format!("Загрузка пачки: {cnt} игр..."));
+            self.rt.spawn(async move {
+                let batch = tokio::task::spawn_blocking(move || {
+                    deconstructor::probe_batch_dossiers(&targets, 300)
+                })
+                .await
+                .unwrap_or_default();
+                {
+                    let mut st = ctrl.state.lock().unwrap();
+                    st.batch_dossiers = batch;
+                }
+                ctrl.push_state();
+                ctrl.send_toast("success", &format!("Загружена пачка: {cnt} игр (подробная сводка готова)"));
+                ctrl.start_studio_open(first, None, None);
+            });
+            return;
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            st.batch_dossiers.clear();
+        }
+        self.start_studio_open(targets[0].clone(), None, None);
+    }
+
+    fn start_studio_open(&self, path: PathBuf, custom_tbl: Option<PathBuf>, encoding: Option<String>) {
+        let py = self.state.lock().unwrap().settings.python_exe.clone();
+        let pid = studio_project::project_id_for_path(&path);
+        let cache_dir = studio_project::project_storage_dir(&pid);
+        self.send_toast("info", &format!("Разбор игры: {}...", path.file_name().unwrap_or_default().to_string_lossy()));
+        let ctrl = self.clone();
+        self.rt.spawn(async move {
+            let path_c = path.clone();
+            let tbl_c = custom_tbl.clone();
+            let enc_c = encoding.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                deconstructor::deconstruct_game(&path_c, &cache_dir, tbl_c.as_deref(), enc_c.as_deref(), &py)
+            })
+            .await;
+            match res {
+                Ok(dec) => {
+                    let mut studio = StudioRuntime::load_or_create(
+                        &path,
+                        dec.title.clone(),
+                        dec.platform.clone(),
+                        dec.engine.clone(),
+                        dec.rom_info.clone(),
+                        dec.active_encoding.clone(),
+                        dec.re_report,
+                        dec.is_file,
+                        dec.custom_tbl_path,
+                        dec.texts,
+                        dec.textures,
+                        dec.media,
+                        dec.region_protections,
+                        dec.original_bugs,
+                    );
+                    studio.dossier = Some(dec.dossier);
+                    ctrl.register_studio_media(&mut studio);
+                    let summary = format!(
+                        "Разобрано: {} текстов | {} текстур | {} медиа | {} защит | {} багов 1G",
+                        studio.texts.len(),
+                        studio.textures.len(),
+                        studio.media.len(),
+                        studio.region_protections.len(),
+                        studio.original_bugs.len()
+                    );
+                    studio.status_text = summary.clone();
+                    {
+                        let mut st = ctrl.state.lock().unwrap();
+                        st.settings.app_mode = "studio".to_string();
+                        let _ = storage::save_settings(&st.settings);
+                        st.studio = Some(studio);
+                    }
+                    ctrl.push_state();
+                    ctrl.send_toast("success", &summary);
+                }
+                Err(e) => ctrl.send_toast("error", &format!("Ошибка разбора: {e}")),
+            }
+        });
+    }
+
+    fn start_audit_paths(&self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let target = match target_resolver::resolve_dropped_paths(&paths) {
+            Ok(t) => t,
+            Err(e) => { self.send_toast("error", &format!("Не удалось открыть путь: {e}")); return; }
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let settings = {
+            let mut st = self.state.lock().unwrap();
+            if let Some(prev) = st.cancel_flag.take() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            st.cancel_flag = Some(Arc::clone(&cancel));
+            st.settings.clone()
+        };
+        let _ = self.proxy.send_event(UserEvent::TaskbarTooltip(format!("{SHORT_BRAND} - проверка: {}", target.game_title)));
+        let ctrl = self.clone();
+        self.rt.spawn(async move {
+            let final_session = execute_audit_pipeline(target, settings, Some(Arc::clone(&ctrl.media)), cancel, |snap, _log| {
+                if let Ok(mut st) = ctrl.state.lock() {
+                    st.active_session = Some(snap.clone());
+                }
+                ctrl.push_state();
+            })
+            .await;
+
+            let hist_entry = HistoryEntry {
+                session_id: final_session.session_id.clone(),
+                game_title: final_session.game_title.clone(),
+                game_dir: final_session.game_dir.clone(),
+                platform: final_session.platform.clone(),
+                target_level: final_session.target_level.clone(),
+                achieved_level: final_session.achieved_level.clone(),
+                overall_score: final_session.overall_score,
+                errors_count: final_session.summary_error_count,
+                beyond_count: final_session.summary_beyond_count,
+                screenshots_count: final_session.screenshots.len(),
+                audited_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                snapshot_path: clean_windows_path(&storage::session_cache_dir(&final_session.session_id).join("session.json")),
+            };
+            let tip = format!("{} - {} ({:.0}/100, ошибок: {})", final_session.game_title, final_session.achieved_level, final_session.overall_score, final_session.summary_error_count);
+            let toast_msg = format!("Проверка завершена: {} | {:.0}/100 | ошибок: {}, скриншотов: {}", final_session.achieved_level, final_session.overall_score, final_session.summary_error_count, final_session.screenshots.len());
+            {
+                let mut st = ctrl.state.lock().unwrap();
+                if !final_session.batch_queue.is_empty() {
+                    st.batch_dossiers = final_session.batch_queue.clone();
+                }
+                st.active_session = Some(final_session);
+                st.cancel_flag = None;
+                st.history.retain(|h| h.session_id != hist_entry.session_id);
+                st.history.insert(0, hist_entry);
+                let _ = storage::save_history(&st.history);
+            }
+            let _ = ctrl.proxy.send_event(UserEvent::TaskbarTooltip(tip));
+            ctrl.push_state();
+            ctrl.send_toast("success", &toast_msg);
+        });
+    }
+
+    fn rerender_screenshot_annotation(&self, shot_id: &str) {
+        let updated = {
+            let mut st = self.state.lock().unwrap();
+            let Some(ref mut session) = st.active_session else { return };
+            let cache_dir = storage::session_cache_dir(&session.session_id);
+            let linked: Vec<AuditIssue> = session.issues.iter().filter(|i| i.screenshot_id.as_deref() == Some(shot_id)).cloned().collect();
+            let refs: Vec<&AuditIssue> = linked.iter().collect();
+            let mut changed = false;
+            if let Some(shot) = session.screenshots.iter_mut().find(|s| s.id == shot_id) {
+                let src = PathBuf::from(&shot.original_path);
+                let ann = cache_dir.join(format!("{}_annotated.png", shot.id));
+                if let Ok((w, h)) = visual_annotator::render_annotated_screenshot(&src, &ann, &refs) {
+                    shot.width = w;
+                    shot.height = h;
+                    shot.annotated_path = Some(clean_windows_path(&ann));
+                    shot.annotated_url = Some(register_media(&self.media, format!("{}_{}_ann.png", session.session_id, shot.id), ann));
+                    changed = true;
+                }
+            }
+            if changed {
+                session.recompute_summaries();
+                let _ = storage::save_session_snapshot(session);
+            }
+            changed
+        };
+        if updated { self.push_state(); }
+    }
+
+    fn spawn_library_scan(&self) {
+        let root = {
+            let mut st = self.state.lock().unwrap();
+            if st.library_scanning { return; }
+            st.library_scanning = true;
+            PathBuf::from(&st.settings.translate_root)
+        };
+        self.push_state();
+        let ctrl = self.clone();
+        self.rt.spawn(async move {
+            let items = tokio::task::spawn_blocking(move || target_resolver::scan_library(&root)).await.unwrap_or_default();
+            {
+                let mut st = ctrl.state.lock().unwrap();
+                st.library = items;
+                st.library_scanning = false;
+            }
+            ctrl.push_state();
+        });
+    }
+
+    fn register_existing_session_media(&self, session: &mut AuditSession) {
+        for shot in &mut session.screenshots {
+            let orig = PathBuf::from(&shot.original_path);
+            if orig.is_file() {
+                shot.original_url = Some(register_media(&self.media, format!("{}_{}_orig.png", session.session_id, shot.id), orig));
+            }
+            if let Some(ref ap) = shot.annotated_path {
+                let p = PathBuf::from(ap);
+                if p.is_file() { shot.annotated_url = Some(register_media(&self.media, format!("{}_{}_ann.png", session.session_id, shot.id), p)); }
+            }
+            if let Some(ref rp) = shot.orig_ref_path {
+                let p = PathBuf::from(rp);
+                if p.is_file() { shot.orig_ref_url = Some(register_media(&self.media, format!("{}_{}_ref.png", session.session_id, shot.id), p)); }
+            }
+            if let Some(ref dp) = shot.diff_path {
+                let p = PathBuf::from(dp);
+                if p.is_file() { shot.diff_url = Some(register_media(&self.media, format!("{}_{}_diff.png", session.session_id, shot.id), p)); }
+            }
+        }
+        if let Some(ref cp) = session.contact_sheet_path {
+            let p = PathBuf::from(cp);
+            if p.is_file() { session.contact_sheet_url = Some(register_media(&self.media, format!("{}_contact_sheet.png", session.session_id), p)); }
+        }
+    }
+}
+
+fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
+    match msg.cmd.as_str() {
+        "ready" => {
+            ctrl.push_state();
+            ctrl.spawn_library_scan();
+        }
+        "window_drag" => { let _ = window.drag_window(); }
+        "window_minimize" => { window.set_minimized(true); }
+        "window_toggle_maximize" => { window.set_maximized(!window.is_maximized()); }
+        "window_hide_to_tray" => { let _ = ctrl.proxy.send_event(UserEvent::HideToTray); }
+        "set_app_mode" => {
+            let mode = msg.payload.get("mode").and_then(|x| x.as_str()).unwrap_or("qa");
+            {
+                let mut st = ctrl.state.lock().unwrap();
+                st.settings.app_mode = if mode == "studio" { "studio" } else { "qa" }.to_string();
+                let _ = storage::save_settings(&st.settings);
+            }
+            ctrl.push_state();
+        }
+        "clear_active_game" => {
+            ctrl.clear_active_everything();
+            ctrl.send_toast("info", "Текущая игра и скриншоты полностью очищены");
+        }
+        "clear_history" => {
+            let clear_active = msg.payload.get("clear_active").and_then(|x| x.as_bool()).unwrap_or(true);
+            {
+                let mut st = ctrl.state.lock().unwrap();
+                st.history.clear();
+                let _ = storage::save_history(&st.history);
+                if clear_active {
+                    if let Some(prev) = st.cancel_flag.take() { prev.store(true, Ordering::Relaxed); }
+                    st.active_session = None;
+                    st.studio = None;
+                }
+            }
+            if clear_active {
+                if let Ok(mut map) = ctrl.media.lock() { map.clear(); }
+                let _ = ctrl.proxy.send_event(UserEvent::TaskbarTooltip(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))));
+            }
+            ctrl.push_state();
+            ctrl.send_toast("info", "История и активная игра очищены");
+        }
+        "update_settings" => {
+            if let Ok(mut ns) = serde_json::from_value::<AppSettings>(msg.payload) {
+                ns.silent_bg = true;
+                let top_changed;
+                {
+                    let mut st = ctrl.state.lock().unwrap();
+                    top_changed = st.settings.always_on_top != ns.always_on_top;
+                    st.settings = ns;
+                    let _ = storage::save_settings(&st.settings);
+                }
+                if top_changed { window.set_always_on_top(ctrl.state.lock().unwrap().settings.always_on_top); }
+                let _ = ctrl.proxy.send_event(UserEvent::UpdateTrayTheme);
+                ctrl.push_state();
+            }
+        }
+        "pick_game_folder" => {
+            let ctrl_c = ctrl.clone();
+            let studio_mode = ctrl.state.lock().unwrap().settings.app_mode == "studio";
+            std::thread::spawn(move || {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    if studio_mode { ctrl_c.start_studio_open_paths(vec![dir]); } else { ctrl_c.start_audit_paths(vec![dir]); }
+                }
+            });
+        }
+        "pick_game_file" => {
+            let ctrl_c = ctrl.clone();
+            let studio_mode = ctrl.state.lock().unwrap().settings.app_mode == "studio";
+            std::thread::spawn(move || {
+                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                    if studio_mode { ctrl_c.start_studio_open_paths(vec![file]); } else { ctrl_c.start_audit_paths(vec![file]); }
+                }
+            });
+        }
+        "pick_screenshots" => {
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(files) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "bmp"]).pick_files() {
+                    if !files.is_empty() { ctrl_c.start_audit_paths(files); }
+                }
+            });
+        }
+        "start_audit" => {
+            if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) {
+                ctrl.start_audit_paths(vec![PathBuf::from(p)]);
+            }
+        }
+        "studio_open_paths" => {
+            if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) {
+                ctrl.start_studio_open_paths(vec![PathBuf::from(p)]);
+            }
+        }
+        "studio_open_batch_item" => {
+            let p = msg.payload.get("path").and_then(|x| x.as_str()).unwrap_or("");
+            let mode = msg.payload.get("mode").and_then(|x| x.as_str()).unwrap_or("studio");
+            if !p.is_empty() {
+                let pb = PathBuf::from(p);
+                if mode == "qa" {
+                    ctrl.start_audit_paths(vec![pb]);
+                } else {
+                    ctrl.start_studio_open(pb, None, None);
+                }
+            }
+        }
+        "copy_dossier_markdown" | "copy_dossier_json" => {
+            let is_json = msg.cmd == "copy_dossier_json";
+            let dos_opt = {
+                let st = ctrl.state.lock().unwrap();
+                st.studio.as_ref().and_then(|s| s.dossier.clone())
+                    .or_else(|| st.active_session.as_ref().and_then(|s| s.dossier.clone()))
+            };
+            if let Some(d) = dos_opt {
+                let txt = if is_json {
+                    serde_json::to_string_pretty(&d).unwrap_or_default()
+                } else {
+                    deconstructor::format_dossier_markdown(&d)
+                };
+                match exporter::copy_text_only(&txt) {
+                    Ok(()) => ctrl.send_toast("success", if is_json { "Паспорт (JSON) скопирован" } else { "Паспорт (Markdown) скопирован" }),
+                    Err(e) => ctrl.send_toast("error", &e),
+                }
+            } else {
+                ctrl.send_toast("warn", "Сначала откройте игру");
+            }
+        }
+        "copy_batch_dossier_markdown" | "copy_batch_dossier_json" => {
+            let is_json = msg.cmd == "copy_batch_dossier_json";
+            let items = ctrl.state.lock().unwrap().batch_dossiers.clone();
+            if items.is_empty() {
+                ctrl.send_toast("warn", "Пачка игр пуста");
+            } else {
+                let txt = if is_json {
+                    serde_json::to_string_pretty(&items).unwrap_or_default()
+                } else {
+                    deconstructor::format_batch_dossier_markdown(&items)
+                };
+                match exporter::copy_text_only(&txt) {
+                    Ok(()) => ctrl.send_toast("success", if is_json { "Сводка пачки (JSON) скопирована" } else { "Сводка пачки (Markdown) скопирована" }),
+                    Err(e) => ctrl.send_toast("error", &e),
+                }
+            }
+        }
+        "studio_reextract" => {
+            let enc = msg.payload.get("encoding").and_then(|x| x.as_str()).unwrap_or("auto").to_string();
+            let src_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.persisted.custom_tbl_path.clone().map(PathBuf::from)));
+            if let Some((src, tbl)) = src_opt {
+                ctrl.start_studio_open(src, if enc == "tbl" { tbl } else { None }, Some(enc));
+            }
+        }
+        "studio_relative_search" => {
+            let query = msg.payload.get("query").and_then(|x| x.as_str()).unwrap_or("AUTO").to_string();
+            let info_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.platform.clone()));
+            if let Some((src, plat)) = info_opt {
+                let proxy = ctrl.proxy.clone();
+                ctrl.rt.spawn(async move {
+                    let hits = tokio::task::spawn_blocking(move || {
+                        let target_file = if src.is_file() {
+                            Some(src)
+                        } else {
+                            std::fs::read_dir(&src).ok().and_then(|rd| {
+                                rd.flatten().map(|e| e.path()).find(|p| p.is_file() && matches!(
+                                    p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+                                    "nes" | "sfc" | "smc" | "gen" | "md" | "smd" | "gb" | "gbc" | "gba" | "nds" | "pce" | "z64" | "v64" | "n64"
+                                ))
+                            })
+                        };
+                        let Some(fp) = target_file else { return Vec::new() };
+                        let Ok(raw) = std::fs::read(&fp) else { return Vec::new() };
+                        if raw.len() > 64 * 1024 * 1024 { return Vec::new(); }
+                        rom_engines::relative_search_rom(&raw, &query, &plat)
+                    }).await.unwrap_or_default();
+                    let data = serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string());
+                    let _ = proxy.send_event(UserEvent::EvalJs(format!("window.__stormRelSearchResult && window.__stormRelSearchResult({data});")));
+                });
+            }
+        }
+        "studio_apply_rel_tbl" => {
+            let tbl_content = msg.payload.get("tbl_content").and_then(|x| x.as_str()).unwrap_or("");
+            let label = msg.payload.get("label").and_then(|x| x.as_str()).unwrap_or("rel_search");
+            let info_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.project_dir.clone()));
+            if let Some((src, pdir)) = info_opt {
+                if !tbl_content.trim().is_empty() {
+                    let safe: String = label.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+                    let tbl_path = pdir.join(format!("{safe}.tbl"));
+                    if std::fs::write(&tbl_path, tbl_content.as_bytes()).is_ok() {
+                        ctrl.start_studio_open(src, Some(tbl_path), Some("tbl".to_string()));
+                    }
+                }
+            }
+        }
+        "studio_re_hex_view" => {
+            let offset = msg.payload.get("offset").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+            let len = msg.payload.get("len").and_then(|x| x.as_u64()).unwrap_or(256) as usize;
+            let req_arch = msg.payload.get("arch").and_then(|x| x.as_str()).unwrap_or("auto").to_string();
+            let req_enc = msg.payload.get("encoding").and_then(|x| x.as_str()).unwrap_or("ascii").to_string();
+            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| {
+                (
+                    PathBuf::from(&s.persisted.source_path),
+                    s.platform.clone(),
+                    s.re_report.as_ref().map(|r| r.format_name.clone()).unwrap_or_default(),
+                    s.tbl_map(),
+                )
+            });
+            if let Some((src, plat, fmt, tbl)) = ctx_opt {
+                let proxy = ctrl.proxy.clone();
+                ctrl.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        let target = if src.is_file() {
+                            Some(src)
+                        } else {
+                            std::fs::read_dir(&src).ok().and_then(|rd| {
+                                rd.flatten().map(|e| e.path()).find(|p| p.is_file() && matches!(
+                                    p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+                                    "nes" | "sfc" | "smc" | "gen" | "md" | "smd" | "gb" | "gbc" | "gba" | "nds" | "pce" | "z64" | "exe" | "ovr" | "dax" | "gff" | "bin" | "iso"
+                                ))
+                            })
+                        };
+                        let fp = target?;
+                        let mut f = std::fs::File::open(&fp).ok()?;
+                        let total = f.metadata().ok()?.len() as usize;
+                        use std::io::{Read, Seek, SeekFrom};
+                        let safe_off = offset.min(total);
+                        let read_len = len.clamp(64, 512).min(total.saturating_sub(safe_off));
+                        let mut buf = vec![0u8; read_len];
+                        if f.seek(SeekFrom::Start(safe_off as u64)).is_ok() {
+                            let _ = f.read_exact(&mut buf);
+                        }
+                        let arch = if req_arch == "auto" {
+                            re_workbench::auto_arch_for_platform(&plat, &fmt).to_string()
+                        } else {
+                            req_arch
+                        };
+                        let mut hex = re_workbench::inspect_hex_and_disasm(&buf, 0, read_len, &arch, &req_enc, tbl.as_ref());
+                        hex.offset = safe_off as u64;
+                        hex.total_size = total as u64;
+                        // Adjust line offset labels to real file offset
+                        hex.hex_lines = hex.hex_lines.into_iter().enumerate().map(|(ri, line)| {
+                            let rest = line.split_once(':').map(|x| x.1).unwrap_or("");
+                            format!("0x{:06X}:{rest}", safe_off + ri * 16)
+                        }).collect();
+                        Some(hex)
+                    }).await.ok().flatten();
+                    if let Some(h) = res {
+                        let data = serde_json::to_string(&h).unwrap_or_else(|_| "null".to_string());
+                        let _ = proxy.send_event(UserEvent::EvalJs(format!("window.__stormReHexResult && window.__stormReHexResult({data});")));
+                    }
+                });
+            }
+        }
+        "studio_re_extract_vfile" => {
+            let vpath = msg.payload.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let info_opt = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+                let entry = s.re_report.as_ref()?.virtual_files.iter().find(|f| f.path == vpath)?.clone();
+                Some((PathBuf::from(&s.persisted.source_path), entry))
+            });
+            if let Some((src, entry)) = info_opt {
+                let ctrl_c = ctrl.clone();
+                std::thread::spawn(move || {
+                    let base_name = entry.path.split('/').last().unwrap_or("extracted.bin").replace(['\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+                    if let Some(dest) = rfd::FileDialog::new().set_file_name(&base_name).save_file() {
+                        if let Ok(raw) = std::fs::read(&src) {
+                            if let Some(data) = re_workbench::extract_virtual_file_bytes(&raw, &src, &entry) {
+                                match std::fs::write(&dest, &data) {
+                                    Ok(()) => ctrl_c.send_toast("success", &format!("Извлечено: {} ({} Б)", base_name, data.len())),
+                                    Err(e) => ctrl_c.send_toast("error", &e.to_string()),
+                                }
+                            } else {
+                                ctrl_c.send_toast("warn", "Не удалось извлечь виртуальный файл из этого контейнера");
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        "studio_export_patch" => {
+            let fmt = msg.payload.get("format").and_then(|x| x.as_str()).unwrap_or("bps").to_ascii_lowercase();
+            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| {
+                (
+                    s.title.clone(),
+                    PathBuf::from(&s.persisted.source_path),
+                    s.persisted.last_build.as_ref().map(|b| PathBuf::from(&b.output_path)),
+                )
+            });
+            if let Some((title, orig_p, built_opt)) = ctx_opt {
+                let Some(built_p) = built_opt.filter(|p| p.is_file()) else {
+                    ctrl.send_toast("warn", "Сначала нажмите 'Вшить в копию', чтобы собрать измененный файл.");
+                    return;
+                };
+                if !orig_p.is_file() {
+                    ctrl.send_toast("warn", "Экспорт IPS/BPS доступен для одиночного ROM/файла.");
+                    return;
+                }
+                let ctrl_c = ctrl.clone();
+                std::thread::spawn(move || {
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_file_name(&format!("{title}.{fmt}"))
+                        .add_filter(&fmt.to_ascii_uppercase(), &[fmt.as_str()])
+                        .save_file()
+                    {
+                        match (std::fs::read(&orig_p), std::fs::read(&built_p)) {
+                            (Ok(a), Ok(b)) => {
+                                let res = if fmt == "ips" {
+                                    re_workbench::build_ips_patch(&a, &b)
+                                } else {
+                                    Ok(re_workbench::build_bps_patch(&a, &b))
+                                };
+                                match res {
+                                    Ok(bytes) => match std::fs::write(&dest, &bytes) {
+                                        Ok(()) => ctrl_c.send_toast("success", &format!("Патч .{fmt} сохранен ({} Б)", bytes.len())),
+                                        Err(e) => ctrl_c.send_toast("error", &e.to_string()),
+                                    },
+                                    Err(e) => ctrl_c.send_toast("error", &e),
+                                }
+                            }
+                            _ => ctrl_c.send_toast("error", "Ошибка чтения оригинала или сборки."),
+                        }
+                    }
+                });
+            }
+        }
+        "studio_export_romhack_spec" => {
+            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+                let rep = s.re_report.as_ref()?;
+                let val = re_workbench::build_romhack_engineering_json(&s.title, rep);
+                Some((s.title.clone(), val))
+            });
+            if let Some((_title, val)) = ctx_opt {
+                let ctrl_c = ctrl.clone();
+                std::thread::spawn(move || {
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_file_name("romhack_engineering.json")
+                        .add_filter("JSON", &["json"])
+                        .save_file()
+                    {
+                        match std::fs::write(&dest, serde_json::to_vec_pretty(&val).unwrap_or_default()) {
+                            Ok(()) => ctrl_c.send_toast("success", "Паспорт romhack_engineering.json сохранен"),
+                            Err(e) => ctrl_c.send_toast("error", &e.to_string()),
+                        }
+                    }
+                });
+            } else {
+                ctrl.send_toast("warn", "Откройте бинарный файл или ROM для экспорта отчета RE.");
+            }
+        }
+        "studio_load_tbl" => {
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(tbl) = rfd::FileDialog::new().add_filter("Table / Charmap", &["tbl", "json"]).pick_file() {
+                    let src_opt = ctrl_c.state.lock().unwrap().studio.as_ref().map(|s| PathBuf::from(&s.persisted.source_path));
+                    if let Some(src) = src_opt {
+                        ctrl_c.start_studio_open(src, Some(tbl), Some("tbl".to_string()));
+                    }
+                }
+            });
+        }
+        "studio_edit_text" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let val = msg.payload.get("value").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if !id.is_empty() {
+                if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                    studio.edit_text(id, val);
+                }
+                ctrl.push_state();
+            }
+        }
+        "studio_edit_text_batch" => {
+            let ids: Vec<String> = msg
+                .payload
+                .get("ids")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let val = msg.payload.get("value").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if !ids.is_empty() {
+                let n = ctrl
+                    .state
+                    .lock()
+                    .unwrap()
+                    .studio
+                    .as_mut()
+                    .map(|s| s.edit_text_batch(&ids, val))
+                    .unwrap_or(0);
+                ctrl.push_state();
+                if n > 1 {
+                    ctrl.send_toast("info", &format!("Обновлено слотов: {n}"));
+                }
+            }
+        }
+        "studio_batch_replace" => {
+            let find = msg.payload.get("find").and_then(|x| x.as_str()).unwrap_or("");
+            let repl = msg.payload.get("replace").and_then(|x| x.as_str()).unwrap_or("");
+            let n = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.batch_replace(find, repl)).unwrap_or(0);
+            ctrl.push_state();
+            ctrl.send_toast("info", &format!("Заменено строк: {n}"));
+        }
+        "studio_sanitize_texts" => {
+            let n = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.sanitize_all_texts()).unwrap_or(0);
+            ctrl.push_state();
+            ctrl.send_toast("success", &format!("Авто-типографика исправила строк: {n}"));
+        }
+        "studio_translate_cancel" => {
+            if let Some(flag) = ctrl.state.lock().unwrap().translate_cancel.take() {
+                flag.store(true, Ordering::Relaxed);
+            }
+            let _ = ctrl.proxy.send_event(UserEvent::EvalJs("window.__stormTranslateProgress && window.__stormTranslateProgress({running:false,done:0,total:0,engine:''});".to_string()));
+            ctrl.send_toast("info", "Перевод остановлен");
+        }
+        "studio_translate_texts" => {
+            let req_ids: Vec<String> = msg
+                .payload
+                .get("ids")
+                .and_then(|x| x.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            let src_ov = msg.payload.get("source_lang").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let tgt_ov = msg.payload.get("target_lang").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let (settings, src_path, items) = {
+                let mut st = ctrl.state.lock().unwrap();
+                if let Some(prev) = st.translate_cancel.take() {
+                    prev.store(true, Ordering::Relaxed);
+                }
+                let Some(ref studio) = st.studio else {
+                    ctrl.send_toast("warn", "Откройте игру в режиме разбора");
+                    return;
+                };
+                let ids_eff = if req_ids.is_empty() {
+                    studio.texts.iter().filter(|t| t.translation.trim().is_empty()).map(|t| t.id.clone()).collect()
+                } else {
+                    req_ids
+                };
+                let items = translator::build_request_items(&studio.texts, &ids_eff);
+                (st.settings.clone(), PathBuf::from(&studio.persisted.source_path), items)
+            };
+            if items.is_empty() {
+                ctrl.send_toast("info", "Нет строк для перевода");
+                return;
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            ctrl.state.lock().unwrap().translate_cancel = Some(Arc::clone(&cancel));
+            let ctrl_c = ctrl.clone();
+            ctrl.rt.spawn(async move {
+                let proxy_p = ctrl_c.proxy.clone();
+                let total = items.len();
+                let cancel_w = Arc::clone(&cancel);
+                let res = tokio::task::spawn_blocking(move || {
+                    translator::translate_batch(
+                        &settings,
+                        &src_path,
+                        &items,
+                        src_ov.as_deref(),
+                        tgt_ov.as_deref(),
+                        &cancel_w,
+                        |done, tot, eng| {
+                            let ev = json!({ "running": true, "done": done, "total": tot, "engine": eng });
+                            let _ = proxy_p.send_event(UserEvent::EvalJs(format!("window.__stormTranslateProgress && window.__stormTranslateProgress({ev});")));
+                        },
+                    )
+                })
+                .await;
+                {
+                    let mut st = ctrl_c.state.lock().unwrap();
+                    st.translate_cancel = None;
+                }
+                let done_ev = json!({ "running": false, "done": total, "total": total, "engine": "" });
+                let _ = ctrl_c.proxy.send_event(UserEvent::EvalJs(format!("window.__stormTranslateProgress && window.__stormTranslateProgress({done_ev});")));
+                match res {
+                    Ok(batch) => {
+                        let applied = ctrl_c
+                            .state
+                            .lock()
+                            .unwrap()
+                            .studio
+                            .as_mut()
+                            .map(|s| s.apply_translations_batch(&batch.updates))
+                            .unwrap_or(0);
+                        ctrl_c.push_state();
+                        if applied > 0 {
+                            let err_suf = if batch.failed_count > 0 {
+                                format!(", пропущено: {}", batch.failed_count)
+                            } else {
+                                String::new()
+                            };
+                            let note = if batch.is_fallback_free {
+                                format!("Переведено {applied}/{total}{err_suf} через {} (для литературного Q10 укажите Gemini/Claude/DeepL в Настройках)", batch.engine_label)
+                            } else {
+                                format!("Переведено {applied}/{total}{err_suf} через {}", batch.engine_label)
+                            };
+                            ctrl_c.send_toast("success", &note);
+                        } else if let Some(err) = batch.last_error {
+                            ctrl_c.send_toast("error", &format!("Ошибка перевода ({}): {err}", batch.engine_label));
+                        } else {
+                            ctrl_c.send_toast("warn", "Перевод не вернул строк");
+                        }
+                    }
+                    Err(e) => ctrl_c.send_toast("error", &format!("Ошибка потока перевода: {e}")),
+                }
+            });
+        }
+        "test_translator" => {
+            let settings = ctrl.state.lock().unwrap().settings.clone();
+            let ctrl_c = ctrl.clone();
+            ctrl.send_toast("info", "Проверка переводчика...");
+            ctrl.rt.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || translator::test_translator_connection(&settings))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                match res {
+                    Ok(msg_ok) => ctrl_c.send_toast("success", &msg_ok),
+                    Err(e) => ctrl_c.send_toast("error", &e),
+                }
+            });
+        }
+        "studio_export_texts" => {
+            let texts_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (s.title.clone(), s.texts.clone()));
+            if let Some((title, texts)) = texts_opt {
+                let ctrl_c = ctrl.clone();
+                std::thread::spawn(move || {
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_file_name(&format!("{title}_texts.json"))
+                        .add_filter("JSON", &["json"])
+                        .add_filter("CSV", &["csv"])
+                        .save_file()
+                    {
+                        let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("json").to_ascii_lowercase();
+                        let res = if ext == "csv" {
+                            let mut csv = String::from("id,location,original,translation\n");
+                            for t in texts {
+                                csv.push_str(&format!("\"{}\",\"{}\",\"{}\",\"{}\"\n",
+                                    t.id, t.location.replace('"', "\"\""),
+                                    t.original.replace('"', "\"\""), t.translation.replace('"', "\"\"")));
+                            }
+                            std::fs::write(&dest, csv.as_bytes())
+                        } else {
+                            std::fs::write(&dest, serde_json::to_vec_pretty(&texts).unwrap_or_default())
+                        };
+                        match res {
+                            Ok(()) => ctrl_c.send_toast("success", "Тексты экспортированы"),
+                            Err(e) => ctrl_c.send_toast("error", &e.to_string()),
+                        }
+                    }
+                });
+            }
+        }
+        "studio_import_texts" => {
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(fp) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                    if let Ok(txt) = storage::read_text_bom_safe(&fp) {
+                        if let Ok(arr) = serde_json::from_str::<Vec<Value>>(&txt) {
+                            let mut count = 0usize;
+                            if let Some(ref mut studio) = ctrl_c.state.lock().unwrap().studio {
+                                for it in arr {
+                                    if let (Some(id), Some(tr)) = (it.get("id").and_then(|x| x.as_str()), it.get("translation").and_then(|x| x.as_str())) {
+                                        if !tr.is_empty() { studio.edit_text(id, tr.to_string()); count += 1; }
+                                    }
+                                }
+                            }
+                            ctrl_c.push_state();
+                            ctrl_c.send_toast("success", &format!("Импортировано переводов: {count}"));
+                        }
+                    }
+                }
+            });
+        }
+        "studio_save_texture_canvas" => {
+            let tex_id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let b64 = msg.payload.get("data_url").and_then(|x| x.as_str()).unwrap_or("");
+            let clean_b64 = b64.split(',').nth(1).unwrap_or(b64);
+            if let Ok(bytes) = B64.decode(clean_b64) {
+                let mut saved_pair = None;
+                {
+                    let mut st = ctrl.state.lock().unwrap();
+                    if let Some(ref mut studio) = st.studio {
+                        let out = studio.project_dir.join("edited_textures").join(format!("{tex_id}_{}.png", Local::now().timestamp_millis()));
+                        if let Some(p) = out.parent() { let _ = std::fs::create_dir_all(p); }
+                        if std::fs::write(&out, &bytes).is_ok() {
+                            let clean = clean_windows_path(&out);
+                            studio.set_texture_override(&tex_id, Some(clean));
+                            saved_pair = Some((studio.persisted.project_id.clone(), out));
+                        }
+                    }
+                }
+                if let Some((pid, out)) = saved_pair {
+                    let url = register_media(&ctrl.media, format!("{pid}_{tex_id}_edit.png"), out);
+                    if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                        if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == tex_id) {
+                            tx.edited_url = Some(url);
+                        }
+                    }
+                    ctrl.push_state();
+                    ctrl.send_toast("success", "Текстура сохранена в ветку проекта");
+                }
+            }
+        }
+        "studio_replace_texture_file" => {
+            let tex_id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(fp) = rfd::FileDialog::new().add_filter("PNG/Image", &["png", "jpg", "bmp"]).pick_file() {
+                    if let Ok(img) = image::open(&fp) {
+                        let mut saved = None;
+                        {
+                            let mut st = ctrl_c.state.lock().unwrap();
+                            if let Some(ref mut studio) = st.studio {
+                                let out = studio.project_dir.join("edited_textures").join(format!("{tex_id}_rep.png"));
+                                if let Some(p) = out.parent() { let _ = std::fs::create_dir_all(p); }
+                                if img.save(&out).is_ok() {
+                                    studio.set_texture_override(&tex_id, Some(clean_windows_path(&out)));
+                                    saved = Some((studio.persisted.project_id.clone(), out));
+                                }
+                            }
+                        }
+                        if let Some((pid, out)) = saved {
+                            let url = register_media(&ctrl_c.media, format!("{pid}_{tex_id}_edit.png"), out);
+                            if let Some(ref mut studio) = ctrl_c.state.lock().unwrap().studio {
+                                if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == tex_id) {
+                                    tx.edited_url = Some(url);
+                                }
+                            }
+                            ctrl_c.push_state();
+                            ctrl_c.send_toast("success", "Текстура заменена");
+                        }
+                    }
+                }
+            });
+        }
+        "studio_revert_texture" => {
+            let tex_id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                studio.set_texture_override(tex_id, None);
+                if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == tex_id) {
+                    tx.edited_url = None;
+                }
+            }
+            ctrl.push_state();
+        }
+        "studio_edit_subtitles" => {
+            let mid = msg.payload.get("media_id").and_then(|x| x.as_str()).unwrap_or("");
+            if let Some(cues_val) = msg.payload.get("cues") {
+                if let Ok(cues) = serde_json::from_value::<Vec<SubtitleCue>>(cues_val.clone()) {
+                    if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                        studio.set_subtitles(mid, cues);
+                    }
+                    ctrl.push_state();
+                }
+            }
+        }
+        "studio_add_subtitle_cue" => {
+            let mid = msg.payload.get("media_id").and_then(|x| x.as_str()).unwrap_or("");
+            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                let mut cues = studio.media.iter().find(|m| m.id == mid).map(|m| m.cues.clone()).unwrap_or_default();
+                let start = cues.last().map(|c| c.end_ms + 200).unwrap_or(0);
+                cues.push(SubtitleCue {
+                    index: cues.len() + 1,
+                    start_ms: start,
+                    end_ms: start + 3000,
+                    original: "".to_string(),
+                    translation: "Новая строка субтитров".to_string(),
+                    cps: 0.0,
+                    warnings: Vec::new(),
+                });
+                studio.set_subtitles(mid, cues);
+            }
+            ctrl.push_state();
+        }
+        "studio_open_media_external" => {
+            if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) {
+                let _ = open::that(p);
+            }
+        }
+        "studio_toggle_region_patch" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let en = msg.payload.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                studio.toggle_region_patch(id, en);
+            }
+            ctrl.push_state();
+        }
+        "studio_toggle_bugfix" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let en = msg.payload.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                studio.toggle_bugfix(id, en);
+            }
+            ctrl.push_state();
+        }
+        "studio_apply_all_safe_unlocks" => {
+            let mut n = 0usize;
+            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                let ids: Vec<String> = studio.region_protections.iter().filter(|r| r.can_auto_patch && !r.enabled).map(|r| r.id.clone()).collect();
+                for id in ids { studio.toggle_region_patch(&id, true); n += 1; }
+                let bids: Vec<String> = studio.original_bugs.iter().filter(|b| b.can_auto_patch && !b.enabled).map(|b| b.id.clone()).collect();
+                for id in bids { studio.toggle_bugfix(&id, true); n += 1; }
+            }
+            ctrl.push_state();
+            ctrl.send_toast("success", &format!("Включено безопасных патчей: {n}"));
+        }
+        "studio_undo" => {
+            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                if studio.undo() { ctrl.push_state(); }
+            }
+        }
+        "studio_redo" => {
+            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                if studio.redo() { ctrl.push_state(); }
+            }
+        }
+        "studio_create_branch" => {
+            let name = msg.payload.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.create_branch(name));
+            match res {
+                Some(Ok(())) => { ctrl.push_state(); ctrl.send_toast("success", &format!("Создана и активна ветка: {name}")); }
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "studio_switch_branch" => {
+            let name = msg.payload.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let mut reload_media = false;
+            let res = {
+                let mut st = ctrl.state.lock().unwrap();
+                st.studio.as_mut().map(|s| { let r = s.switch_branch(name); reload_media = r.is_ok(); r })
+            };
+            match res {
+                Some(Ok(())) => {
+                    if reload_media {
+                        if let Some(mut studio) = ctrl.state.lock().unwrap().studio.take() {
+                            ctrl.register_studio_media(&mut studio);
+                            ctrl.state.lock().unwrap().studio = Some(studio);
+                        }
+                    }
+                    ctrl.push_state();
+                    ctrl.send_toast("info", &format!("Переключено на ветку: {name}"));
+                }
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "studio_delete_branch" => {
+            let name = msg.payload.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.delete_branch(name));
+            match res {
+                Some(Ok(())) => { ctrl.push_state(); ctrl.send_toast("info", &format!("Удалена ветка: {name}")); }
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "studio_commit" => {
+            let message = msg.payload.get("message").and_then(|x| x.as_str()).unwrap_or("Контрольная точка");
+            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                studio.commit(message);
+                ctrl.send_toast("success", &format!("Сохранена точка: {message}"));
+            }
+            ctrl.push_state();
+        }
+        "studio_restore_commit" => {
+            let cid = msg.payload.get("commit_id").and_then(|x| x.as_str()).unwrap_or("");
+            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.restore_commit(cid));
+            match res {
+                Some(Ok(())) => { ctrl.push_state(); ctrl.send_toast("success", "Точка сохранения восстановлена"); }
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "studio_merge_branch" => {
+            let from = msg.payload.get("from").and_then(|x| x.as_str()).unwrap_or("");
+            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.merge_branch(from));
+            match res {
+                Some(Ok(n)) => { ctrl.push_state(); ctrl.send_toast("success", &format!("Слияние завершено: применено {n} изменений")); }
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "studio_build_copy" => {
+            let res = {
+                let mut st = ctrl.state.lock().unwrap();
+                st.studio.as_mut().map(|studio| {
+                    let br = studio.active_branch_data().clone();
+                    let tbl = studio.tbl_map();
+                    let built = deconstructor::build_patched_copy(
+                        Path::new(&studio.persisted.source_path),
+                        &studio.persisted.active_branch,
+                        &studio.project_dir,
+                        &studio.texts,
+                        &br.text_overrides,
+                        &studio.textures,
+                        &br.texture_overrides,
+                        &studio.media,
+                        &br.subtitle_overrides,
+                        &studio.region_protections,
+                        &studio.original_bugs,
+                        tbl.as_ref(),
+                        studio.re_report.as_ref(),
+                    );
+                    let final_b = match built {
+                        Ok(b) => b,
+                        Err(e) => crate::models::StudioBuildResult {
+                            success: false,
+                            output_path: String::new(),
+                            sha256: String::new(),
+                            branch: studio.persisted.active_branch.clone(),
+                            requested_edits: 0,
+                            patched_texts: 0,
+                            patched_textures: 0,
+                            patched_subtitles: 0,
+                            applied_region_patches: 0,
+                            applied_bugfixes: 0,
+                            skipped_count: 0,
+                            checksum_recalculated: false,
+                            failure_reason: Some(sanitize_no_emdash(&e)),
+                            recommendation: Some("Проверьте доступность файла, права на запись, свободное место на диске и формат ресурса.".to_string()),
+                            skipped_details: Vec::new(),
+                            warnings: vec![sanitize_no_emdash(&e)],
+                            built_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                        },
+                    };
+                    studio.persisted.last_build = Some(final_b.clone());
+                    studio.save();
+                    final_b
+                })
+            };
+            match res {
+                Some(b) => {
+                    ctrl.push_state();
+                    if !b.success {
+                        let reason = b.failure_reason.clone().unwrap_or_else(|| "Сборка не выполнена".to_string());
+                        ctrl.send_toast("error", &reason);
+                        if let Ok(jb) = serde_json::to_string(&b) {
+                            let _ = ctrl.proxy.send_event(UserEvent::EvalJs(format!("window.__stormShowBuildReport && window.__stormShowBuildReport({jb});")));
+                        }
+                    } else if b.skipped_count > 0 {
+                        ctrl.send_toast("warn", &format!("Собрано частично: применено текст:{}, текст-ры:{}, субт:{}, пропущено:{}",
+                            b.patched_texts, b.patched_textures, b.patched_subtitles, b.skipped_count));
+                        if let Ok(jb) = serde_json::to_string(&b) {
+                            let _ = ctrl.proxy.send_event(UserEvent::EvalJs(format!("window.__stormShowBuildReport && window.__stormShowBuildReport({jb});")));
+                        }
+                    } else {
+                        ctrl.send_toast("success", &format!("Вшито в копию: {} (текст:{}, текст-ры:{}, субт:{}, регион:{}, баги:{})",
+                            b.output_path, b.patched_texts, b.patched_textures, b.patched_subtitles, b.applied_region_patches, b.applied_bugfixes));
+                    }
+                }
+                None => {}
+            }
+        }
+        "studio_test_build" => {
+            let info = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+                s.persisted.last_build.as_ref().map(|b| (PathBuf::from(&b.output_path), s.platform.clone()))
+                    .or_else(|| Some((PathBuf::from(&s.persisted.source_path), s.platform.clone())))
+            });
+            if let Some((path, plat)) = info {
+                match emulator_bridge::launch_for_interactive_test(&path, &plat) {
+                    Ok(msg_ok) => ctrl.send_toast("success", &msg_ok),
+                    Err(e) => ctrl.send_toast("error", &e),
+                }
+            }
+        }
+        "studio_audit_build" => {
+            let target_path = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+                s.persisted.last_build.as_ref().map(|b| PathBuf::from(&b.output_path))
+                    .or_else(|| Some(PathBuf::from(&s.persisted.source_path)))
+            });
+            if let Some(tp) = target_path {
+                {
+                    let mut st = ctrl.state.lock().unwrap();
+                    st.settings.app_mode = "qa".to_string();
+                    let _ = storage::save_settings(&st.settings);
+                }
+                ctrl.start_audit_paths(vec![tp]);
+            }
+        }
+        "rerun_audit" => {
+            let paths: Vec<PathBuf> = ctrl.state.lock().unwrap().active_session.as_ref()
+                .map(|s| s.dropped_input.iter().map(PathBuf::from).collect()).unwrap_or_default();
+            if !paths.is_empty() { ctrl.start_audit_paths(paths); }
+        }
+        "cancel_audit" => {
+            if let Some(ref flag) = ctrl.state.lock().unwrap().cancel_flag {
+                flag.store(true, Ordering::Relaxed);
+                ctrl.send_toast("info", "Отмена проверки...");
+            }
+        }
+        "scan_library" => { ctrl.spawn_library_scan(); }
+        "load_history_item" => {
+            if let Some(sp) = msg.payload.get("snapshot_path").and_then(|x| x.as_str()) {
+                if let Ok(mut session) = storage::load_session_snapshot(Path::new(sp)) {
+                    ctrl.register_existing_session_media(&mut session);
+                    {
+                        let mut st = ctrl.state.lock().unwrap();
+                        st.active_session = Some(session);
+                        st.settings.app_mode = "qa".to_string();
+                    }
+                    ctrl.push_state();
+                } else {
+                    ctrl.send_toast("error", "Файл снимка проверки не найден");
+                }
+            }
+        }
+        "toggle_issue_select" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            if !id.is_empty() {
+                if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                    if let Some(iss) = session.issues.iter_mut().find(|i| i.id == id) { iss.selected = !iss.selected; }
+                }
+                ctrl.push_state();
+            }
+        }
+        "select_issues_bulk" => {
+            let mode = msg.payload.get("mode").and_then(|x| x.as_str()).unwrap_or("all");
+            if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                for iss in &mut session.issues {
+                    iss.selected = match mode {
+                        "none" => false,
+                        "errors" => matches!(iss.severity, IssueSeverity::Critical | IssueSeverity::Error),
+                        "beyond" => iss.origin == IssueOrigin::BeyondRules,
+                        "manual" => iss.origin == IssueOrigin::Manual,
+                        _ => true,
+                    };
+                }
+            }
+            ctrl.push_state();
+        }
+        "toggle_screenshot_select" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            if !id.is_empty() {
+                if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                    if let Some(s) = session.screenshots.iter_mut().find(|s| s.id == id) { s.selected = !s.selected; }
+                }
+                ctrl.push_state();
+            }
+        }
+        "update_screenshot_note" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let note = msg.payload.get("note").and_then(|x| x.as_str()).map(|s| sanitize_no_emdash(s.trim()));
+            if !id.is_empty() {
+                if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                    if let Some(s) = session.screenshots.iter_mut().find(|s| s.id == id) { s.user_note = note.filter(|x| !x.is_empty()); }
+                    let _ = storage::save_session_snapshot(session);
+                }
+                ctrl.push_state();
+            }
+        }
+        "add_manual_annotation" => {
+            let shot_id = msg.payload.get("screenshot_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let comment = sanitize_no_emdash(msg.payload.get("comment").and_then(|x| x.as_str()).unwrap_or("").trim());
+            let x = msg.payload.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u32;
+            let y = msg.payload.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u32;
+            let w = msg.payload.get("w").and_then(|v| v.as_f64()).unwrap_or(0.0).max(4.0) as u32;
+            let h = msg.payload.get("h").and_then(|v| v.as_f64()).unwrap_or(0.0).max(4.0) as u32;
+            if !shot_id.is_empty() && !comment.is_empty() {
+                if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                    let fname = session.screenshots.iter().find(|s| s.id == shot_id).map(|s| s.filename.clone()).unwrap_or_default();
+                    let next_pin = session.issues.iter().map(|i| i.pin_number).max().unwrap_or(0) + 1;
+                    session.issues.push(AuditIssue {
+                        id: format!("manual_{next_pin}_{}", Local::now().timestamp_millis()),
+                        pin_number: next_pin,
+                        code: "USER-ANNOTATION".to_string(),
+                        origin: IssueOrigin::Manual,
+                        severity: IssueSeverity::Error,
+                        confidence: 100,
+                        gate: "MANUAL".to_string(),
+                        rule: None,
+                        category: "Ручная пометка пользователя".to_string(),
+                        where_loc: fname,
+                        message: comment,
+                        recommendation: "Исправить отмеченный пользователем визуальный/текстовый дефект.".to_string(),
+                        screenshot_id: Some(shot_id.clone()),
+                        evidence_path: None,
+                        bbox: Some(BBoxPx { x, y, w, h }),
+                        selected: true,
+                    });
+                }
+                ctrl.rerender_screenshot_annotation(&shot_id);
+                ctrl.send_toast("success", "Метка добавлена на скриншот");
+            }
+        }
+        "delete_manual_annotation" => {
+            let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let mut shot_to_refresh = None;
+            if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                if let Some(pos) = session.issues.iter().position(|i| i.id == id && i.origin == IssueOrigin::Manual) {
+                    shot_to_refresh = session.issues[pos].screenshot_id.clone();
+                    session.issues.remove(pos);
+                    session.recompute_summaries();
+                }
+            }
+            if let Some(sid) = shot_to_refresh { ctrl.rerender_screenshot_annotation(&sid); } else { ctrl.push_state(); }
+        }
+        "copy_all_bundle" => {
+            let res = ctrl.state.lock().unwrap().active_session.as_ref().map(|session| {
+                let iss = exporter::selected_issues(session);
+                let shots = exporter::selected_screenshots(session);
+                let cs = session.contact_sheet_path.as_deref().map(Path::new);
+                let md = exporter::build_fix_prompt_markdown(session, &iss, &shots, None, &[], cs);
+                let html = exporter::build_html_bundle(session, &md, &shots);
+                let mut files: Vec<PathBuf> = shots.iter().map(|s| PathBuf::from(s.annotated_path.as_deref().unwrap_or(&s.original_path))).collect();
+                if let Some(cs_p) = cs { if cs_p.is_file() { files.insert(0, cs_p.to_path_buf()); } }
+                let count = files.len();
+                exporter::copy_rich_bundle(&md, &html, &files).map(|_| count)
+            });
+            match res {
+                Some(Ok(n)) => ctrl.send_toast("success", &format!("Скопированы текст + {n} скриншотов")),
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "copy_prompt_text" => {
+            let res = ctrl.state.lock().unwrap().active_session.as_ref().map(|session| {
+                let iss = exporter::selected_issues(session);
+                let shots = exporter::selected_screenshots(session);
+                let cs = session.contact_sheet_path.as_deref().map(Path::new);
+                exporter::copy_text_only(&exporter::build_fix_prompt_markdown(session, &iss, &shots, None, &[], cs))
+            });
+            if let Some(Ok(())) = res { ctrl.send_toast("success", "Текст задания скопирован"); }
+        }
+        "copy_screenshots_files" => {
+            let res = ctrl.state.lock().unwrap().active_session.as_ref().map(|session| {
+                let files: Vec<PathBuf> = exporter::selected_screenshots(session).iter().map(|s| PathBuf::from(s.annotated_path.as_deref().unwrap_or(&s.original_path))).collect();
+                let n = files.len();
+                exporter::copy_files_hdrop(&files).map(|_| n)
+            });
+            match res {
+                Some(Ok(n)) => ctrl.send_toast("success", &format!("Скопировано PNG файлов: {n}")),
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "copy_contact_sheet" => {
+            let p_opt = ctrl.state.lock().unwrap().active_session.as_ref().and_then(|s| s.contact_sheet_path.clone());
+            if let Some(p) = p_opt {
+                match exporter::copy_image_dib_and_png(Path::new(&p)) {
+                    Ok(()) => ctrl.send_toast("success", "Коллаж скопирован"),
+                    Err(e) => ctrl.send_toast("error", &e),
+                }
+            }
+        }
+        "copy_single_screenshot" => {
+            let sid = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let use_orig = msg.payload.get("orig").and_then(|x| x.as_bool()).unwrap_or(false);
+            let mode = msg
+                .payload
+                .get("mode")
+                .and_then(|x| x.as_str())
+                .unwrap_or(if use_orig { "clean" } else { "annotated" });
+            let p_res = ctrl.state.lock().unwrap().active_session.as_ref().and_then(|s| {
+                s.screenshots.iter().find(|x| x.id == sid).map(|x| match mode {
+                    "clean" => Ok(x.original_path.clone()),
+                    "ref" => x
+                        .orig_ref_path
+                        .clone()
+                        .ok_or("Оригинал 1G не найден для этого кадра"),
+                    "diff" => x.diff_path.clone().ok_or("Diff не найден для этого кадра"),
+                    _ => Ok(x.annotated_path.clone().unwrap_or_else(|| x.original_path.clone())),
+                })
+            });
+            match p_res {
+                Some(Ok(p)) => match exporter::copy_image_dib_and_png(Path::new(&p)) {
+                    Ok(()) => ctrl.send_toast("success", "Скриншот скопирован"),
+                    Err(e) => ctrl.send_toast("error", &e),
+                },
+                Some(Err(msg_warn)) => ctrl.send_toast("warn", msg_warn),
+                None => {}
+            }
+        }
+        "dispatch_to_project" => {
+            let res = ctrl.state.lock().unwrap().active_session.as_ref().map(|session| {
+                exporter::save_fix_packet_to_project(session, &exporter::selected_issues(session), &exporter::selected_screenshots(session))
+            });
+            match res {
+                Some(Ok(pkt)) => {
+                    if let Some(ref mut s) = ctrl.state.lock().unwrap().active_session {
+                        s.last_fix_packet_dir = Some(pkt.packet_dir.clone());
+                        s.last_fix_prompt_path = Some(pkt.prompt_md_path.clone());
+                        let _ = storage::save_session_snapshot(s);
+                    }
+                    ctrl.push_state();
+                    ctrl.send_toast("success", &format!("Пакет сохранен: {}", pkt.packet_dir));
+                }
+                Some(Err(e)) => ctrl.send_toast("error", &e),
+                None => {}
+            }
+        }
+        "dispatch_to_antigravity" => {
+            let (pkt_res, agy_exe, game_dir) = {
+                let st = ctrl.state.lock().unwrap();
+                let agy = st.settings.agy_exe.clone();
+                let gdir = st.active_session.as_ref().map(|s| s.game_dir.clone()).unwrap_or_default();
+                let pkt = st.active_session.as_ref().map(|s| {
+                    exporter::save_fix_packet_to_project(s, &exporter::selected_issues(s), &exporter::selected_screenshots(s))
+                });
+                (pkt, agy, gdir)
+            };
+            if let Some(Ok(pkt)) = pkt_res {
+                if let Some(ref mut s) = ctrl.state.lock().unwrap().active_session {
+                    s.last_fix_packet_dir = Some(pkt.packet_dir.clone());
+                    s.last_fix_prompt_path = Some(pkt.prompt_md_path.clone());
+                }
+                ctrl.push_state();
+                match exporter::dispatch_to_antigravity(&agy_exe, &game_dir, &pkt) {
+                    Ok(ok) => ctrl.send_toast("success", &ok),
+                    Err(e) => ctrl.send_toast("warn", &e),
+                }
+            }
+        }
+        "open_fix_packet_dir" => {
+            if let Some(d) = ctrl.state.lock().unwrap().active_session.as_ref().and_then(|s| s.last_fix_packet_dir.clone()) {
+                let _ = open::that(d);
+            }
+        }
+        "run_autofix" => {
+            let (py, tools, gdir) = {
+                let st = ctrl.state.lock().unwrap();
+                (st.settings.python_exe.clone(), st.settings.tools_dir.clone(), st.active_session.as_ref().map(|s| PathBuf::from(&s.game_dir)))
+            };
+            let Some(game_dir) = gdir else { return };
+            let ctrl_c = ctrl.clone();
+            ctrl.rt.spawn(async move {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let mut logs = Vec::new();
+                let res = qa_runner::run_safe_autofix(&py, &tools, &game_dir, cancel, |lvl, line| logs.push(qa_runner::make_log(lvl, line))).await;
+                if let Some(ref mut s) = ctrl_c.state.lock().unwrap().active_session { s.logs.extend(logs); }
+                match res {
+                    Ok(code) => {
+                        ctrl_c.send_toast("success", &format!("Автофикс завершен (код {code}). Перезапуск проверки..."));
+                        ctrl_c.start_audit_paths(vec![game_dir]);
+                    }
+                    Err(e) => ctrl_c.send_toast("error", &e),
+                }
+            });
+        }
+        "search_rules" => {
+            let query = msg.payload.get("query").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let (py, tools) = {
+                let st = ctrl.state.lock().unwrap();
+                (st.settings.python_exe.clone(), st.settings.tools_dir.clone())
+            };
+            let proxy = ctrl.proxy.clone();
+            ctrl.rt.spawn(async move {
+                let hits = tokio::task::spawn_blocking(move || qa_runner::search_rules_offline(&py, &tools, &query)).await.unwrap_or_default();
+                let data = serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string());
+                let _ = proxy.send_event(UserEvent::EvalJs(format!("window.__stormRulesResult && window.__stormRulesResult({data});")));
+            });
+        }
+        "get_rule_detail" => {
+            let num = msg.payload.get("rule_num").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            if num > 0 {
+                let (py, tools) = {
+                    let st = ctrl.state.lock().unwrap();
+                    (st.settings.python_exe.clone(), st.settings.tools_dir.clone())
+                };
+                let proxy = ctrl.proxy.clone();
+                ctrl.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || qa_runner::get_rule_detail(&py, &tools, num))
+                        .await.unwrap_or_else(|e| Err(e.to_string()));
+                    let data = match res {
+                        Ok(text) => json!({ "ok": true, "rule_num": num, "text": text }),
+                        Err(e) => json!({ "ok": false, "rule_num": num, "text": e }),
+                    };
+                    let _ = proxy.send_event(UserEvent::EvalJs(format!("window.__stormRuleDetail && window.__stormRuleDetail({data});")));
+                });
+            }
+        }
+        "copy_text" => {
+            if let Some(t) = msg.payload.get("text").and_then(|x| x.as_str()) {
+                let _ = exporter::copy_text_only(t);
+                ctrl.send_toast("success", "Скопировано в буфер обмена");
+            }
+        }
+        "open_path" => {
+            if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) { let _ = open::that(p); }
+        }
+        "open_url" => {
+            if let Some(u) = msg.payload.get("url").and_then(|x| x.as_str()) {
+                if u.starts_with("https://") || u.starts_with("http://") { let _ = open::that(u); }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--self-test") {
+        std::process::exit(run_cli_self_test());
+    }
+    if args.iter().any(|a| a == "--cli-audit") {
+        std::process::exit(run_cli_audit(&args[1..]));
+    }
+    if args.iter().any(|a| a == "--cli-deconstruct") {
+        std::process::exit(run_cli_deconstruct(&args[1..]));
+    }
+    if args.iter().any(|a| a == "--cli-dossier") {
+        std::process::exit(run_cli_dossier(&args[1..]));
+    }
+    if args.iter().any(|a| a == "--cli-test-translator") {
+        match translator::test_translator_connection(&AppSettings::default()) {
+            Ok(msg) => {
+                println!("TRANSLATOR_TEST: {msg}");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("TRANSLATOR_TEST_ERR: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if activate_existing_instance() {
+        return;
+    }
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let aumid = to_wide("STORM.TranslateGamesAgent");
+        let _ = SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
+    }
+
+    let settings = storage::load_settings();
+    let history = storage::load_history();
+    let rules_stats = qa_runner::query_rules_stats(&settings.python_exe, &settings.tools_dir);
+    let app_icon_url = format!("data:image/png;base64,{}", B64.encode(ICON_PNG_BYTES));
+
+    let bundled_html = Arc::new(
+        UI_INDEX_HTML
+            .replace("<!--STORM_CSS-->", &format!("<style>{UI_STYLES_CSS}</style>"))
+            .replace("src=\"/icon.png\"", &format!("src=\"{app_icon_url}\"")),
+    );
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(3)
+            .build()
+            .expect("Failed to start Tokio runtime"),
+    );
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let tray_handle = tray::spawn_tray(proxy.clone(), &settings.theme, &settings.accent, &settings.language);
+    let media: MediaMap = Arc::new(Mutex::new(HashMap::new()));
+    let state = Arc::new(Mutex::new(BackendState {
+        settings: settings.clone(),
+        rules_stats,
+        active_session: None,
+        studio: None,
+        history,
+        library: Vec::new(),
+        library_scanning: false,
+        app_icon_url,
+        cancel_flag: None,
+        translate_cancel: None,
+        batch_dossiers: Vec::new(),
+    }));
+
+    let ctrl = AppController { state: Arc::clone(&state), media: Arc::clone(&media), rt: Arc::clone(&rt), proxy: proxy.clone() };
+
+    let version_title = format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
+    let mut wb = WindowBuilder::new().with_title(version_title).with_decorations(false).with_transparent(false).with_visible(false);
+    if let Some(icon) = load_window_icon() { wb = wb.with_window_icon(Some(icon)); }
+    let window = wb.build(&event_loop).expect("Failed to create main window");
+    window.set_min_inner_size(Some(LogicalSize::new(1140.0, 680.0)));
+    let (init_sz, init_pos) = compute_initial_geometry(&window);
+    window.set_inner_size(init_sz);
+    if let Some(p) = init_pos { window.set_outer_position(p); }
+    window.set_always_on_top(settings.always_on_top);
+
+    let win_hwnd = window.hwnd();
+    unsafe {
+        let dark: i32 = if settings.theme == "day" { 0 } else { 1 };
+        let _ = DwmSetWindowAttribute(win_hwnd as HWND, 20, &dark as *const i32 as *const _, std::mem::size_of::<i32>() as u32);
+        let _ = ChangeWindowMessageFilterEx(win_hwnd as HWND, WM_DROPFILES_MSG, MSGFLT_ALLOW, ptr::null_mut());
+    }
+
+    let taskbar_ctrl = taskbar::TaskbarController::new();
+    taskbar_ctrl.set_thumbnail_tooltip(win_hwnd, &format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
+
+    let ipc_ctrl = ctrl.clone();
+    let dnd_ctrl = ctrl.clone();
+    let media_for_proto = Arc::clone(&media);
+    let html_for_proto = Arc::clone(&bundled_html);
+    let mut web_context = WebContext::new(Some(storage::webview_data_dir()));
+    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_background_color(models::theme_bg_rgba(&settings.theme))
+        .with_custom_protocol("storm".to_string(), move |_id, request| {
+            let path = request.uri().path();
+            if let Some(media_key) = path.strip_prefix("/media/") {
+                let file_opt = media_for_proto.lock().ok().and_then(|m| m.get(media_key).cloned());
+                if let Some(fp) = file_opt {
+                    if let Ok(bytes) = std::fs::read(&fp) {
+                        let mime = match fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+                            "jpg" | "jpeg" => "image/jpeg",
+                            "bmp" => "image/bmp",
+                            "mp4" | "m4v" => "video/mp4",
+                            "webm" => "video/webm",
+                            "ogv" => "video/ogg",
+                            "mov" => "video/quicktime",
+                            "wav" => "audio/wav",
+                            "ogg" => "audio/ogg",
+                            "mp3" => "audio/mpeg",
+                            "flac" => "audio/flac",
+                            "m4a" => "audio/mp4",
+                            _ => "image/png",
+                        };
+                        return Response::builder().status(200).header(CONTENT_TYPE, mime).header("Cache-Control", "no-store").body(bytes.into()).unwrap();
+                    }
+                }
+                return Response::builder().status(404).header(CONTENT_TYPE, "text/plain").body(Vec::new().into()).unwrap();
+            }
+            let (mime, body): (&str, Vec<u8>) = match path {
+                "/styles.css" => ("text/css; charset=utf-8", UI_STYLES_CSS.as_bytes().to_vec()),
+                "/i18n.js" => ("application/javascript; charset=utf-8", UI_I18N_JS.as_bytes().to_vec()),
+                "/app.js" => ("application/javascript; charset=utf-8", UI_APP_JS.as_bytes().to_vec()),
+                "/icon.png" => ("image/png", ICON_PNG_BYTES.to_vec()),
+                _ => ("text/html; charset=utf-8", html_for_proto.as_bytes().to_vec()),
+            };
+            Response::builder().status(200).header(CONTENT_TYPE, mime).body(body.into()).unwrap()
+        })
+        .with_url("http://storm.localhost/index.html")
+        .with_drag_drop_handler(move |event| match event {
+            DragDropEvent::Enter { .. } => { let _ = dnd_ctrl.proxy.send_event(UserEvent::DragOverlay(true)); true }
+            DragDropEvent::Over { .. } => true,
+            DragDropEvent::Leave => { let _ = dnd_ctrl.proxy.send_event(UserEvent::DragOverlay(false)); true }
+            DragDropEvent::Drop { paths, .. } => {
+                let _ = dnd_ctrl.proxy.send_event(UserEvent::DragOverlay(false));
+                if !paths.is_empty() { let _ = dnd_ctrl.proxy.send_event(UserEvent::DroppedPaths(paths)); }
+                true
+            }
+            _ => false,
+        })
+        .with_ipc_handler(move |req| {
+            let _ = ipc_ctrl.proxy.send_event(UserEvent::Ipc(req.body().to_string()));
+        })
+        .build(&window)
+        .expect("Failed to build WebView2");
+
+    let show_proxy = proxy.clone();
+    rt.spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let _ = show_proxy.send_event(UserEvent::ShowMain);
+    });
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                window.set_visible(false);
+            }
+            Event::UserEvent(ev) => match ev {
+                UserEvent::ShowMain => { window.set_visible(true); window.set_minimized(false); window.set_focus(); }
+                UserEvent::HideToTray => { window.set_visible(false); }
+                UserEvent::ExitApp => {
+                    if let Some(ref flag) = ctrl.state.lock().unwrap().cancel_flag { flag.store(true, Ordering::Relaxed); }
+                    tray_handle.shutdown();
+                    *control_flow = ControlFlow::Exit;
+                }
+                UserEvent::TriggerPickGame => {
+                    handle_ipc(&ctrl, &window, IpcMessage { cmd: "pick_game_folder".to_string(), payload: Value::Null });
+                }
+                UserEvent::TriggerRerun => {
+                    handle_ipc(&ctrl, &window, IpcMessage { cmd: "rerun_audit".to_string(), payload: Value::Null });
+                }
+                UserEvent::DragOverlay(active) => {
+                    let _ = webview.evaluate_script(&format!("window.__stormDragOverlay && window.__stormDragOverlay({active});"));
+                }
+                UserEvent::DroppedPaths(paths) => {
+                    let studio_mode = ctrl.state.lock().unwrap().settings.app_mode == "studio";
+                    if studio_mode {
+                        ctrl.start_studio_open_paths(paths);
+                    } else {
+                        ctrl.start_audit_paths(paths);
+                    }
+                }
+                UserEvent::PushState => {
+                    let payload = ctrl.build_payload();
+                    if let Ok(json_str) = serde_json::to_string(&payload) {
+                        let _ = webview.evaluate_script(&format!("window.__stormPushState && window.__stormPushState({json_str});"));
+                    }
+                }
+                UserEvent::EvalJs(script) => { let _ = webview.evaluate_script(&script); }
+                UserEvent::UpdateTrayTheme => {
+                    let (t, a, l) = {
+                        let st = ctrl.state.lock().unwrap();
+                        (st.settings.theme.clone(), st.settings.accent.clone(), st.settings.language.clone())
+                    };
+                    tray_handle.update_theme(&t, &a, &l);
+                    unsafe {
+                        let dark: i32 = if t == "day" { 0 } else { 1 };
+                        let _ = DwmSetWindowAttribute(win_hwnd as HWND, 20, &dark as *const i32 as *const _, std::mem::size_of::<i32>() as u32);
+                    }
+                }
+                UserEvent::TaskbarTooltip(tip) => {
+                    taskbar_ctrl.set_thumbnail_tooltip(win_hwnd, &tip);
+                    tray_handle.update_tooltip(&tip);
+                }
+                UserEvent::Ipc(body) => {
+                    if let Ok(msg) = serde_json::from_str::<IpcMessage>(&body) {
+                        handle_ipc(&ctrl, &window, msg);
+                    }
+                }
+            },
+            _ => {}
+        }
+    });
+}

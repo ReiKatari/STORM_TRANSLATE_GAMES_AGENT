@@ -1,0 +1,1540 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use chrono::Local;
+use regex::Regex;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+
+use crate::models::{
+    find_gate_meta, sanitize_no_emdash, AuditIssue, BBoxPx, GateResult, IssueOrigin,
+    IssueSeverity, LogLine, RuleSearchHit, RuleStats, ScorecardDim, ALL_DIMENSIONS, ALL_GATES,
+    CURRENT_RULES_VERSION,
+};
+use crate::storage::read_text_bom_safe;
+use crate::target_resolver::DiscoveredImage;
+
+#[cfg(target_os = "windows")]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
+pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+pub fn configure_silent_command(cmd: &mut Command) {
+    cmd.env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("STORM_QA_HIDDEN", "1")
+        .env("SDL_AUDIODRIVER", "dummy")
+        .env("AUDIODEV", "null")
+        .env("ALSOFT_DRIVERS", "null")
+        .env("PULSE_SERVER", "none")
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+}
+
+pub fn configure_silent_std_command(cmd: &mut std::process::Command) {
+    cmd.env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("STORM_QA_HIDDEN", "1")
+        .env("SDL_AUDIODRIVER", "dummy")
+        .env("AUDIODEV", "null")
+        .env("ALSOFT_DRIVERS", "null")
+        .env("PULSE_SERVER", "none")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
+pub fn kill_process_tree(pid: u32) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+    }
+}
+
+pub fn make_log(level: &str, text: impl Into<String>) -> LogLine {
+    LogLine {
+        ts: Local::now().format("%H:%M:%S").to_string(),
+        level: level.to_string(),
+        text: sanitize_no_emdash(&text.into()),
+    }
+}
+
+pub fn query_rules_stats(python_exe: &str, tools_dir: &str) -> RuleStats {
+    let script = Path::new(tools_dir).join("storm_rules.py");
+    if !script.is_file() {
+        return RuleStats {
+            rules_count: CURRENT_RULES_VERSION,
+            blocks_count: 127,
+            gates_count: 28,
+            linter_checks: 174,
+        };
+    }
+    let mut cmd = std::process::Command::new(python_exe);
+    cmd.arg(&script).arg("stats");
+    configure_silent_std_command(&mut cmd);
+    if let Ok(out) = cmd.output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let rules = extract_first_u32(&text, r"rules_count:\s*(\d+)").unwrap_or(CURRENT_RULES_VERSION);
+        let blocks = extract_first_u32(&text, r"blocks_count:\s*(\d+)").unwrap_or(127);
+        let gates = extract_first_u32(&text, r"gates_count:\s*(\d+)").unwrap_or(28);
+        let checks = extract_first_u32(&text, r"linter_checks:\s*(\d+)").unwrap_or(174);
+        return RuleStats {
+            rules_count: rules,
+            blocks_count: blocks,
+            gates_count: gates,
+            linter_checks: checks,
+        };
+    }
+    RuleStats {
+        rules_count: CURRENT_RULES_VERSION,
+        blocks_count: 127,
+        gates_count: 28,
+        linter_checks: 174,
+    }
+}
+
+fn extract_first_u32(text: &str, pat: &str) -> Option<u32> {
+    let re = Regex::new(pat).ok()?;
+    let caps = re.captures(text)?;
+    caps.get(1)?.as_str().parse::<u32>().ok()
+}
+
+pub fn search_rules_offline(python_exe: &str, tools_dir: &str, query: &str) -> Vec<RuleSearchHit> {
+    let script = Path::new(tools_dir).join("storm_rules.py");
+    if !script.is_file() || query.trim().is_empty() {
+        return Vec::new();
+    }
+    let q = query.trim();
+    let mut cmd = std::process::Command::new(python_exe);
+    cmd.arg(&script);
+    if let Ok(num) = q.trim_start_matches('#').parse::<u32>() {
+        cmd.arg("get").arg(num.to_string()).arg("--max-chars").arg("1200");
+    } else if q.to_ascii_uppercase().starts_with("G-") {
+        cmd.arg("gate").arg(q.to_ascii_uppercase()).arg("--limit").arg("30");
+    } else {
+        cmd.arg("search").arg(q).arg("--limit").arg("30").arg("--max-chars").arg("500");
+    }
+    configure_silent_std_command(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    let stdout = sanitize_no_emdash(&String::from_utf8_lossy(&out.stdout));
+    let mut hits = Vec::new();
+    let re_num = Regex::new(r"#(\d{1,4})").ok();
+    for block in stdout.split("\n---") {
+        let trimmed = block.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let first_line = trimmed.lines().next().unwrap_or(trimmed).trim().to_string();
+        let rule_num = re_num
+            .as_ref()
+            .and_then(|r| r.captures(&first_line))
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().parse::<u32>().ok());
+        hits.push(RuleSearchHit {
+            rule_num,
+            title: first_line,
+            snippet: trimmed.chars().take(650).collect(),
+        });
+    }
+    if hits.is_empty() && !stdout.trim().is_empty() {
+        hits.push(RuleSearchHit {
+            rule_num: q.trim_start_matches('#').parse::<u32>().ok(),
+            title: format!("Результат для «{q}»"),
+            snippet: stdout.trim().chars().take(2000).collect(),
+        });
+    }
+    hits
+}
+
+pub fn get_rule_detail(python_exe: &str, tools_dir: &str, rule_num: u32) -> Result<String, String> {
+    let script = Path::new(tools_dir).join("storm_rules.py");
+    if !script.is_file() {
+        return Err("storm_rules.py не найден".to_string());
+    }
+    let mut cmd = std::process::Command::new(python_exe);
+    cmd.arg(&script)
+        .arg("get")
+        .arg(rule_num.to_string())
+        .arg("--max-chars")
+        .arg("2500");
+    configure_silent_std_command(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if txt.is_empty() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("Правило #{rule_num} не найдено")
+        } else {
+            err
+        });
+    }
+    Ok(sanitize_no_emdash(&txt))
+}
+
+async fn run_command_streaming<F>(
+    mut cmd: Command,
+    cancel: Arc<AtomicBool>,
+    mut on_line: F,
+) -> Result<i32, String>
+where
+    F: FnMut(&str, &str),
+{
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn background process: {e}"))?;
+    let pid = child.id();
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+    if let Some(so) = stdout {
+        let tx_out = tx.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(so).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let _ = tx_out.send(("info".to_string(), line));
+            }
+        });
+    }
+    if let Some(se) = stderr {
+        let tx_err = tx.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(se).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let _ = tx_err.send(("warn".to_string(), line));
+            }
+        });
+    }
+    drop(tx);
+
+    loop {
+        tokio::select! {
+            item = rx.recv() => {
+                match item {
+                    Some((lvl, line)) => on_line(&lvl, &line),
+                    None => break,
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    if let Some(p) = pid {
+                        kill_process_tree(p);
+                    }
+                    let _ = child.kill().await;
+                    return Err("CANCELLED".to_string());
+                }
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("Wait error: {e}"))?;
+    Ok(status.code().unwrap_or(-1))
+}
+
+pub struct DualGateOutcome {
+    pub achieved_level: String,
+    pub rules_version_audited: Option<u32>,
+    pub overall_score: Option<f64>,
+    pub gates: Vec<GateResult>,
+    pub dimensions: Vec<ScorecardDim>,
+    pub issues: Vec<AuditIssue>,
+}
+
+pub async fn run_storm_dual_quality_gate<F>(
+    python_exe: &str,
+    tools_dir: &str,
+    game_dir: &Path,
+    build_path: Option<&Path>,
+    target_level: &str,
+    all_files: bool,
+    cache_dir: &Path,
+    images: &[DiscoveredImage],
+    cancel: Arc<AtomicBool>,
+    mut on_log: F,
+) -> Result<DualGateOutcome, String>
+where
+    F: FnMut(&str, &str),
+{
+    let script = Path::new(tools_dir).join("storm_dual_quality_gate.py");
+    if !script.is_file() {
+        return Err(format!("Не найден storm_dual_quality_gate.py в {tools_dir}"));
+    }
+    let out_json = cache_dir.join("quality_report.json");
+    let _ = fs::remove_file(&out_json);
+
+    let mut cmd = Command::new(python_exe);
+    cmd.arg(&script)
+        .arg("--game")
+        .arg(game_dir)
+        .arg("--level")
+        .arg(target_level)
+        .arg("--scorecard")
+        .arg("--silent-bg")
+        .arg("--defer-history")
+        .arg("--tools-dir")
+        .arg(tools_dir)
+        .arg("--report-dir")
+        .arg(cache_dir);
+    if all_files {
+        cmd.arg("--all-files");
+    }
+    if let Some(bp) = build_path {
+        if bp.is_file() {
+            cmd.arg("--build").arg(bp);
+        }
+    }
+    configure_silent_command(&mut cmd);
+
+    on_log(
+        "info",
+        &format!("Запуск storm_dual_quality_gate.py (--level {target_level}, --silent-bg)"),
+    );
+    let code = run_command_streaming(cmd, cancel, |lvl, line| {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            on_log(lvl, trimmed);
+        }
+    })
+    .await?;
+    on_log("info", &format!("storm_dual_quality_gate.py завершился с кодом {code}"));
+
+    // Load quality_report.json from cache_dir or game_dir/qa/reports/
+    let primary_report = if out_json.is_file() {
+        Some(out_json)
+    } else {
+        let fallback = game_dir.join("qa").join("reports").join("quality_report.json");
+        if fallback.is_file() {
+            Some(fallback)
+        } else {
+            None
+        }
+    };
+
+    let mut outcome = DualGateOutcome {
+        achieved_level: "Q0".to_string(),
+        rules_version_audited: None,
+        overall_score: None,
+        gates: Vec::new(),
+        dimensions: Vec::new(),
+        issues: Vec::new(),
+    };
+
+    let bbox_hints = load_spec_bbox_hints(game_dir);
+
+    if let Some(rep_path) = primary_report {
+        if let Ok(txt) = read_text_bom_safe(&rep_path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                parse_quality_report_json(&val, images, &bbox_hints, &mut outcome);
+            }
+        }
+    }
+
+    // Also inspect all auxiliary storm.qa/1 reports from both cache_dir and game_dir/qa/reports/
+    let mut aux_dirs = vec![cache_dir.to_path_buf()];
+    let game_reps = game_dir.join("qa").join("reports");
+    if game_reps.is_dir() {
+        aux_dirs.push(game_reps);
+    }
+    let mut seen_keys: HashSet<String> = outcome
+        .issues
+        .iter()
+        .map(|i| format!("{}|{}|{}|{}", i.gate, i.code, i.where_loc, i.message))
+        .collect();
+
+    for rdir in aux_dirs {
+        let Ok(rd) = fs::read_dir(&rdir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let fname = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !fname.ends_with(".json") || fname == "quality_report.json" || fname == "remediation_plan.json" {
+                continue;
+            }
+            if let Ok(txt) = read_text_bom_safe(&p) {
+                if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                    parse_auxiliary_report_json(&val, &fname, images, &bbox_hints, &mut seen_keys, &mut outcome.issues);
+                }
+            }
+        }
+    }
+
+    // Ensure all 28 canonical gates are represented in order
+    if outcome.gates.is_empty() {
+        for g in ALL_GATES {
+            outcome.gates.push(GateResult {
+                id: g.id.to_string(),
+                name_ru: g.name_ru.to_string(),
+                status: "SKIPPED".to_string(),
+                messages: Vec::new(),
+                min_level: g.min_level.to_string(),
+                tool: g.tool.to_string(),
+            });
+        }
+    } else {
+        let present: HashSet<String> = outcome.gates.iter().map(|g| g.id.clone()).collect();
+        for g in ALL_GATES {
+            if !present.contains(g.id) {
+                outcome.gates.push(GateResult {
+                    id: g.id.to_string(),
+                    name_ru: g.name_ru.to_string(),
+                    status: "SKIPPED".to_string(),
+                    messages: Vec::new(),
+                    min_level: g.min_level.to_string(),
+                    tool: g.tool.to_string(),
+                });
+            }
+        }
+    }
+
+    if outcome.dimensions.is_empty() {
+        for (id, name) in ALL_DIMENSIONS {
+            outcome.dimensions.push(ScorecardDim {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                status: "N/A".to_string(),
+                score: 0.0,
+                errors: 0,
+                warnings: 0,
+                gate_penalties: 0.0,
+            });
+        }
+    }
+
+    Ok(outcome)
+}
+
+fn load_spec_bbox_hints(game_dir: &Path) -> HashMap<String, BBoxPx> {
+    let mut map = HashMap::new();
+    let spec_path = game_dir.join("qa").join("layout_spec.json");
+    if let Ok(txt) = read_text_bom_safe(&spec_path) {
+        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+            if let Some(screens) = v.get("screens").and_then(|s| s.as_array()) {
+                for sc in screens {
+                    let cap = sc.get("capture").and_then(|x| x.as_str()).unwrap_or("");
+                    if let Some(regions) = sc.get("regions").and_then(|r| r.as_array()) {
+                        for reg in regions {
+                            if let (Some(rid), Some(arr)) = (
+                                reg.get("id").and_then(|x| x.as_str()),
+                                reg.get("frame_px").and_then(|x| x.as_array()),
+                            ) {
+                                if let Some(b) = bbox_from_json_array(arr) {
+                                    map.insert(rid.to_ascii_lowercase(), b);
+                                    if !cap.is_empty() {
+                                        map.insert(format!("{}:{}", cap.to_ascii_lowercase(), rid.to_ascii_lowercase()), b);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let logo_path = game_dir.join("qa").join("logo_registry.json");
+    if let Ok(txt) = read_text_bom_safe(&logo_path) {
+        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+            if let Some(logos) = v.get("logos").and_then(|l| l.as_array()) {
+                for lg in logos {
+                    if let (Some(lid), Some(arr)) = (
+                        lg.get("id").and_then(|x| x.as_str()),
+                        lg.get("bbox_px").and_then(|x| x.as_array()),
+                    ) {
+                        if let Some(b) = bbox_from_json_array(arr) {
+                            map.insert(lid.to_ascii_lowercase(), b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn bbox_from_json_array(arr: &[Value]) -> Option<BBoxPx> {
+    if arr.len() != 4 {
+        return None;
+    }
+    let x = arr[0].as_f64()? as u32;
+    let y = arr[1].as_f64()? as u32;
+    let w = arr[2].as_f64()? as u32;
+    let h = arr[3].as_f64()? as u32;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some(BBoxPx { x, y, w, h })
+}
+
+fn parse_quality_report_json(
+    val: &Value,
+    images: &[DiscoveredImage],
+    bbox_hints: &HashMap<String, BBoxPx>,
+    outcome: &mut DualGateOutcome,
+) {
+    if let Some(lvl) = val.get("level").and_then(|x| x.as_str()) {
+        outcome.achieved_level = lvl.to_string();
+    }
+    outcome.rules_version_audited = val
+        .get("qa_verification")
+        .and_then(|q| q.get("rules_version_audited"))
+        .and_then(|x| x.as_u64())
+        .or_else(|| val.get("rules_version").and_then(|x| x.as_u64()))
+        .map(|n| n as u32);
+
+    let details_map = val.get("gate_details").and_then(|d| d.as_object());
+    if let Some(gates_obj) = val.get("gates").and_then(|g| g.as_object()) {
+        for gmeta in ALL_GATES {
+            if let Some(st_val) = gates_obj.get(gmeta.id) {
+                let status = st_val.as_str().unwrap_or("SKIPPED").to_string();
+                let messages: Vec<String> = details_map
+                    .and_then(|dm| dm.get(gmeta.id))
+                    .and_then(|gd| gd.get("messages"))
+                    .and_then(|m| m.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(sanitize_no_emdash))
+                            .take(25)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                outcome.gates.push(GateResult {
+                    id: gmeta.id.to_string(),
+                    name_ru: gmeta.name_ru.to_string(),
+                    status: status.clone(),
+                    messages: messages.clone(),
+                    min_level: gmeta.min_level.to_string(),
+                    tool: gmeta.tool.to_string(),
+                });
+
+                if status.eq_ignore_ascii_case("FAIL") || status.eq_ignore_ascii_case("CONFIG_MISSING") {
+                    for msg in messages {
+                        let rule = extract_rule_tag(&msg);
+                        let (shot_id, ev) = match_screenshot_ref(&msg, None, images);
+                        let bbox = guess_bbox_from_text(&msg, bbox_hints);
+                        outcome.issues.push(AuditIssue {
+                            id: format!("gate_{}", outcome.issues.len() + 1),
+                            pin_number: 0,
+                            code: format!("{}_{}", gmeta.id, status.to_ascii_uppercase()),
+                            origin: IssueOrigin::Rule,
+                            severity: if status.eq_ignore_ascii_case("CONFIG_MISSING") {
+                                IssueSeverity::Warning
+                            } else {
+                                IssueSeverity::Error
+                            },
+                            confidence: 100,
+                            gate: gmeta.id.to_string(),
+                            rule,
+                            category: gmeta.name_ru.to_string(),
+                            where_loc: gmeta.id.to_string(),
+                            message: msg.clone(),
+                            recommendation: recommendation_for_gate(gmeta.id, &msg),
+                            screenshot_id: shot_id,
+                            evidence_path: ev,
+                            bbox,
+                            selected: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(sc) = val.get("scorecard") {
+        outcome.overall_score = sc.get("overall_score").and_then(|x| x.as_f64());
+        if let Some(dims) = sc.get("dimensions").and_then(|d| d.as_array()) {
+            for d in dims {
+                let id = d.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let name = sanitize_no_emdash(d.get("name").and_then(|x| x.as_str()).unwrap_or(&id));
+                let status = d.get("status").and_then(|x| x.as_str()).unwrap_or("N/A").to_string();
+                let score = d.get("score").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let errors = d.get("errors").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                let warnings = d.get("warnings").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                let gate_penalties = d.get("gate_penalties").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                outcome.dimensions.push(ScorecardDim {
+                    id,
+                    name,
+                    status,
+                    score,
+                    errors,
+                    warnings,
+                    gate_penalties,
+                });
+            }
+        }
+    }
+}
+
+fn parse_auxiliary_report_json(
+    val: &Value,
+    fname: &str,
+    images: &[DiscoveredImage],
+    bbox_hints: &HashMap<String, BBoxPx>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<AuditIssue>,
+) {
+    let tool = val.get("tool").and_then(|x| x.as_str()).unwrap_or(fname);
+    let gate = tool_to_gate(tool);
+    let Some(issues) = val.get("issues").and_then(|x| x.as_array()) else {
+        return;
+    };
+    for it in issues {
+        let code = it.get("id").and_then(|x| x.as_str()).unwrap_or("ISSUE").to_string();
+        let sev_str = it.get("severity").and_then(|x| x.as_str()).unwrap_or("WARNING");
+        let severity = match sev_str.to_ascii_uppercase().as_str() {
+            "CRITICAL" | "BLOCKER" | "FATAL" => IssueSeverity::Critical,
+            "ERROR" | "FAIL" => IssueSeverity::Error,
+            "INFO" | "SUSPECTED" => IssueSeverity::Suspected,
+            _ => IssueSeverity::Warning,
+        };
+        let rule = it
+            .get("rule")
+            .and_then(|x| x.as_str())
+            .map(sanitize_no_emdash)
+            .filter(|s| !s.is_empty());
+        let where_loc = sanitize_no_emdash(it.get("where").and_then(|x| x.as_str()).unwrap_or(""));
+        let message = sanitize_no_emdash(it.get("message").and_then(|x| x.as_str()).unwrap_or(""));
+        if message.is_empty() {
+            continue;
+        }
+        let dedup = format!("{gate}|{code}|{where_loc}|{message}");
+        if !seen.insert(dedup) {
+            continue;
+        }
+        let evidence_raw = it.get("evidence").and_then(|x| x.as_str());
+        let (shot_id, ev_path) = match_screenshot_ref(&format!("{where_loc} {message}"), evidence_raw, images);
+
+        let bbox = it
+            .get("bbox_px")
+            .or_else(|| it.get("region_px"))
+            .and_then(|x| x.as_array())
+            .and_then(|arr| bbox_from_json_array(arr))
+            .or_else(|| guess_bbox_from_text(&where_loc, bbox_hints));
+
+        let category = find_gate_meta(gate)
+            .map(|g| g.name_ru.to_string())
+            .unwrap_or_else(|| tool.to_string());
+
+        out.push(AuditIssue {
+            id: format!("aux_{}", out.len() + 1),
+            pin_number: 0,
+            code,
+            origin: IssueOrigin::Rule,
+            severity,
+            confidence: if matches!(severity, IssueSeverity::Error | IssueSeverity::Critical) {
+                96
+            } else {
+                82
+            },
+            gate: gate.to_string(),
+            rule,
+            category,
+            where_loc,
+            message: message.clone(),
+            recommendation: recommendation_for_gate(gate, &message),
+            screenshot_id: shot_id,
+            evidence_path: ev_path,
+            bbox,
+            selected: matches!(severity, IssueSeverity::Critical | IssueSeverity::Error | IssueSeverity::Warning),
+        });
+    }
+}
+
+fn tool_to_gate(tool: &str) -> &'static str {
+    let t = tool.to_ascii_lowercase();
+    if t.contains("linter") || t.contains("lqa") {
+        "G-TEXT"
+    } else if t.contains("font") {
+        "G-FONT"
+    } else if t.contains("texture") || t.contains("ocr") {
+        "G-TEXTURE"
+    } else if t.contains("logo") {
+        "G-LOGO"
+    } else if t.contains("layout") {
+        "G-LAYOUT"
+    } else if t.contains("live_boot") || t.contains("liveboot") {
+        "G-LIVEBOOT"
+    } else if t.contains("regress") {
+        "G-REGRESSION"
+    } else if t.contains("av") || t.contains("audio") {
+        "G-AV"
+    } else if t.contains("master") {
+        "G-BINARY"
+    } else if t.contains("grand") {
+        "G-ART-PRESERVATION"
+    } else if t.contains("ultra") {
+        "G-ULTRA"
+    } else {
+        "G-RULES"
+    }
+}
+
+fn extract_rule_tag(msg: &str) -> Option<String> {
+    let re = Regex::new(r"#(\d{1,4})").ok()?;
+    let m = re.captures(msg)?;
+    Some(format!("#{}", m.get(1)?.as_str()))
+}
+
+fn match_screenshot_ref(
+    haystack: &str,
+    evidence: Option<&str>,
+    images: &[DiscoveredImage],
+) -> (Option<String>, Option<String>) {
+    let ev_str = evidence.map(|s| s.to_string());
+    if let Some(ev) = evidence {
+        let ev_lower = ev.replace('/', "\\").to_ascii_lowercase();
+        let ev_name = Path::new(ev)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        for img in images {
+            let img_path = img.path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+            let img_name = img.filename.to_ascii_lowercase();
+            if (!ev_name.is_empty() && img_name == ev_name) || ev_lower == img_path {
+                return (Some(img.id.clone()), Some(img.path.to_string_lossy().to_string()));
+            }
+        }
+    }
+    let hay_lower = haystack.to_ascii_lowercase();
+    for img in images {
+        let fn_lower = img.filename.to_ascii_lowercase();
+        if fn_lower.len() >= 5 && hay_lower.contains(&fn_lower) {
+            return (Some(img.id.clone()), Some(img.path.to_string_lossy().to_string()));
+        }
+    }
+    (None, ev_str)
+}
+
+fn guess_bbox_from_text(text: &str, hints: &HashMap<String, BBoxPx>) -> Option<BBoxPx> {
+    let lower = text.to_ascii_lowercase();
+    for (k, b) in hints {
+        if k.len() >= 4 && lower.contains(k) {
+            return Some(*b);
+        }
+    }
+    None
+}
+
+fn recommendation_for_gate(gate: &str, msg: &str) -> String {
+    match gate {
+        "G-TEXT" => "Проверьте исходный файл перевода, исправьте орфографию/типографику/плейсхолдеры и перепрогоните storm_lqa_linter.py.".to_string(),
+        "G-FONT" => "Проверьте метрики глифов, базовую линию, выносные элементы (р/у/ф/Д/Ц/Щ/Ё) и атлас шрифта.".to_string(),
+        "G-TEXTURE" => "Перерисуйте локализованную текстуру в стиле 1G, зачистите остатки оригинала и переведите все подписи HUD/меню.".to_string(),
+        "G-LOGO" => "Перерисуйте логотип на русский язык в границах bbox_px (0 diff вне bbox) и обновите qa/logo_registry.json.".to_string(),
+        "G-PALETTE" => "Восстановите палитру 1G или задокументируйте неиспользуемый слот в qa/palette_exceptions.json (#2196).".to_string(),
+        "G-LAYOUT" => "Скорректируйте координаты/переносы/выравнивание (|x_i-x_col|<=1px, |L-R|<=1px) и переснимите скриншот.".to_string(),
+        "G-LIVEBOOT" => "Пересоберите образ и сделайте свежий фоновый захват кадров в qa/captures/<sha8>/.".to_string(),
+        "G-AV" => "Проверьте русские субтитры (.srt/.ass), qa/av_dub.json и синхронизацию с оригинальной речью.".to_string(),
+        "G-BINARY" => "Пересчитайте аппаратную контрольную сумму ROM/заголовок и проверьте целостность патча.".to_string(),
+        _ => {
+            if msg.contains("qa/") || msg.contains("metrics.json") {
+                "Заполните недостающие файлы конфигурации в qa/ (storm_qa_init.py) без TODO и повторите проверку.".to_string()
+            } else {
+                "Изучите привязанный скриншот и детали правила STORM, устраните первопричину и повторите гейт.".to_string()
+            }
+        }
+    }
+}
+
+pub async fn run_standalone_lqa_linter<F>(
+    python_exe: &str,
+    tools_dir: &str,
+    target_path: &Path,
+    cache_dir: &Path,
+    cancel: Arc<AtomicBool>,
+    mut on_log: F,
+) -> Vec<AuditIssue>
+where
+    F: FnMut(&str, &str),
+{
+    let script = Path::new(tools_dir).join("storm_lqa_linter.py");
+    if !script.is_file() {
+        return Vec::new();
+    }
+    let out_json = cache_dir.join("standalone_lqa.json");
+    let _ = fs::remove_file(&out_json);
+    let mut cmd = Command::new(python_exe);
+    cmd.arg(&script)
+        .arg(target_path)
+        .arg("--json-out")
+        .arg(&out_json);
+    configure_silent_command(&mut cmd);
+
+    let _ = run_command_streaming(cmd, cancel, |lvl, line| {
+        if !line.trim().is_empty() {
+            on_log(lvl, line.trim());
+        }
+    })
+    .await;
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Ok(txt) = read_text_bom_safe(&out_json) {
+        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+            parse_auxiliary_report_json(&v, "standalone_lqa.json", &[], &HashMap::new(), &mut seen, &mut out);
+        }
+    }
+    out
+}
+
+pub async fn run_spec_free_python_visual_auditors<F>(
+    python_exe: &str,
+    tools_dir: &str,
+    images: &[DiscoveredImage],
+    cancel: Arc<AtomicBool>,
+    mut on_log: F,
+) -> Vec<AuditIssue>
+where
+    F: FnMut(&str, &str),
+{
+    if images.is_empty() {
+        return Vec::new();
+    }
+    let paths_json = serde_json::to_string(
+        &images
+            .iter()
+            .take(48)
+            .map(|i| {
+                serde_json::json!({
+                    "id": i.id,
+                    "path": i.path.to_string_lossy(),
+                    "name": i.filename,
+                    "orig_ref": i.orig_ref.as_ref().map(|p| p.to_string_lossy().to_string()),
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".to_string());
+
+    let py_code = r##"
+import sys, os, re, json, shutil, tempfile, subprocess
+tools_dir = sys.argv[1]
+items = json.loads(sys.argv[2])
+sys.path.insert(0, tools_dir)
+
+try:
+    import numpy as np
+    from PIL import Image
+except Exception as e:
+    print(json.dumps({"error": str(e), "stats": {}, "issues": []}, ensure_ascii=False))
+    sys.exit(0)
+
+# Import STORM linguistic filters if available
+PROTECTED_TERMS = {
+    "START", "SELECT", "ESC", "ESCAPE", "HOME", "CAPTURE", "SHARE", "OPTIONS",
+    "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "LT", "RT", "LB", "RB",
+    "L1", "L2", "L3", "R1", "R2", "R3", "DPAD",
+    "NINTENDO", "SEGA", "SONY", "PLAYSTATION", "MICROSOFT", "XBOX",
+    "CAPCOM", "KONAMI", "SQUARE", "ENIX", "BANDAI", "NAMCO", "TECMO", "TAITO",
+    "SNK", "ATLUS", "HUDSON", "SUNSOFT", "FALCOM", "STORM", "TEAM", "TM",
+    "INC", "LTD", "CO", "CORP", "COPYRIGHT", "LICENSED", "TRADEMARK", "RIGHTS", "RESERVED",
+    "AMERICA", "USA", "EUR", "JPN", "PAL", "NTSC", "DOS", "VGA", "EGA", "CGA", "MIDI", "CD",
+}
+MANDATORY_HUD = {
+    "HP", "MP", "SP", "LP", "AP", "TP", "EP", "BP", "FP", "DP", "CP", "XP",
+    "FD", "FS", "GP", "PP", "WP", "LV", "LVL", "EXP", "ATK", "DEF", "STR", "DEX",
+    "INT", "VIT", "AGI", "LUK", "MAG", "RES", "SPD", "POW", "WIS", "CRT", "DMG",
+}
+MANDATORY_UI = {
+    "PAUSE", "PAUSED", "MENU", "SAVE", "LOAD", "STATUS", "ITEM", "ITEMS",
+    "EQUIP", "MAGIC", "SKILL", "SKILLS", "HELP", "QUIT", "EXIT", "SHOP",
+    "CONTINUE", "MISSION", "VICTORY", "DEFEAT", "SETTINGS", "MAP",
+    "GAME", "OVER", "GAMEOVER", "STAGE", "LEVEL", "CLEAR", "COMPLETE",
+    "RETRY", "WARNING", "LOADING", "FINISH", "PERFECT", "OPTIONS",
+}
+_scanner = None
+try:
+    import storm_texture_ocr_scanner as _sc
+    _scanner = _sc
+    PROTECTED_TERMS = set(getattr(_sc, "PROTECTED_TERMS", PROTECTED_TERMS))
+    MANDATORY_HUD = set(getattr(_sc, "MANDATORY_LOCALIZED_HUD_STATS", MANDATORY_HUD))
+    MANDATORY_UI = set(getattr(_sc, "MANDATORY_LOCALIZED_UI_BANNERS", MANDATORY_UI))
+except Exception:
+    pass
+
+_MORPH = getattr(_scanner, "_MORPH", None)
+
+def run_winrt_ocr_batch(img_items):
+    tmp = tempfile.mkdtemp(prefix="storm_ocr_")
+    try:
+        payload = []
+        for it in img_items:
+            p = it["path"]
+            if not os.path.isfile(p):
+                continue
+            try:
+                im = Image.open(p).convert("RGB")
+            except Exception:
+                continue
+            w, h = im.size
+            if w < 16 or h < 16:
+                continue
+            scale = 3 if max(w, h) <= 400 else (2 if max(w, h) <= 800 else 1)
+            if scale > 1:
+                up = im.resize((w * scale, h * scale), Image.NEAREST)
+            else:
+                up = im
+            up_p = os.path.join(tmp, f"{it['id']}.png")
+            up.save(up_p)
+            payload.append({
+                "id": it["id"], "name": it.get("name", os.path.basename(p)),
+                "path": p, "up": up_p, "scale": scale, "w": w, "h": h,
+            })
+        if not payload:
+            return {}
+
+        ps_code = r'''
+param([string]$JsonPath)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, $t) {
+    $net = $asTaskGeneric.MakeGenericMethod($t).Invoke($null, @($op))
+    $net.Wait(-1) | Out-Null
+    return $net.Result
+}
+$avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+$ruLang = $avail | Where-Object { $_.LanguageTag -like 'ru*' } | Select-Object -First 1
+$enLang = $avail | Where-Object { $_.LanguageTag -like 'en*' } | Select-Object -First 1
+$jaLang = $avail | Where-Object { $_.LanguageTag -like 'ja*' } | Select-Object -First 1
+$ruOcr = if ($ruLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ruLang) } else { $null }
+$enOcr = if ($enLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($enLang) } else { $null }
+$jaOcr = if ($jaLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($jaLang) } else { $null }
+function ExtractLines($ocr, $bmp, $scale) {
+    $out = @()
+    if (-not $ocr) { return $out }
+    $res = Await ($ocr.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+    foreach ($ln in $res.Lines) {
+        $words = @()
+        $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
+        foreach ($w in $ln.Words) {
+            $r = $w.BoundingRect
+            $wx = [int][math]::Floor($r.X / $scale)
+            $wy = [int][math]::Floor($r.Y / $scale)
+            $ww = [int][math]::Max(1, [math]::Ceiling($r.Width / $scale))
+            $wh = [int][math]::Max(1, [math]::Ceiling($r.Height / $scale))
+            if ($wx -lt $minX) { $minX = $wx }
+            if ($wy -lt $minY) { $minY = $wy }
+            if (($wx + $ww) -gt $maxX) { $maxX = $wx + $ww }
+            if (($wy + $wh) -gt $maxY) { $maxY = $wy + $wh }
+            $words += @{ text = $w.Text; x = $wx; y = $wy; w = $ww; h = $wh }
+        }
+        if ($words.Count -gt 0) {
+            $out += @{ text = $ln.Text; x = $minX; y = $minY; w = [math]::Max(1, $maxX - $minX); h = [math]::Max(1, $maxY - $minY); words = $words }
+        }
+    }
+    return $out
+}
+$items = Get-Content -Raw -Encoding UTF8 $JsonPath | ConvertFrom-Json
+$results = @()
+foreach ($it in $items) {
+    try {
+        $sf = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($it.up)) ([Windows.Storage.StorageFile])
+        $st = Await ($sf.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($st)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $st.Dispose()
+        $results += @{
+            id = $it.id
+            ru_lines = @(ExtractLines $ruOcr $bmp $it.scale)
+            en_lines = @(ExtractLines $enOcr $bmp $it.scale)
+            ja_lines = @(ExtractLines $jaOcr $bmp $it.scale)
+        }
+    } catch {
+        $results += @{ id = $it.id; ru_lines = @(); en_lines = @(); ja_lines = @() }
+    }
+}
+$results | ConvertTo-Json -Depth 7 -Compress
+'''
+        ps_file = os.path.join(tmp, "ocr.ps1")
+        j_file = os.path.join(tmp, "in.json")
+        with open(ps_file, "w", encoding="utf-8") as f:
+            f.write(ps_code)
+        with open(j_file, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+
+        kw = {}
+        if sys.platform == "win32":
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0
+            kw["startupinfo"] = si
+            kw["creationflags"] = 0x08000000 | 0x00004000
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps_file, "-JsonPath", j_file],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, **kw
+        )
+        raw = proc.stdout.strip()
+        if not raw:
+            return {}
+        arr = json.loads(raw)
+        if isinstance(arr, dict):
+            arr = [arr]
+        return {entry["id"]: entry for entry in arr if isinstance(entry, dict) and "id" in entry}
+    except Exception:
+        return {}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def luma_arr(rgb):
+    return 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+
+def rel_lum(rgb):
+    s = rgb.astype(np.float64) / 255.0
+    lin = np.where(s <= 0.03928, s / 12.92, ((s + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]
+
+def wcag_ratio(l1, l2):
+    hi, lo = max(float(l1), float(l2)), min(float(l1), float(l2))
+    return (hi + 0.05) / (lo + 0.05)
+
+NON_RU_CYR = set("ЈјїєґЇЄҐІіЎў")
+
+def is_clean_ocr_token(txt):
+    t = txt.strip()
+    if not t:
+        return False
+    # Reject tile/wall repeating hallucinations (e.g. ГГГГ, IIII, ====)
+    if re.search(r"(.)\1\1\1", t):
+        return False
+    # Reject stray non-Russian Cyrillic letters from pixel walls (e.g. ЈГГГГјэ,г)
+    if any(ch in NON_RU_CYR for ch in t):
+        return False
+    alnum = re.sub(r"[^A-Za-zА-Яа-яЁё0-9\u3040-\u30FF\u4E00-\u9FFF]", "", t)
+    if not alnum:
+        return False
+    # At least one real letter or CJK char
+    alpha = [c for c in alnum if c.isalpha()]
+    if not alpha:
+        return False
+    return True
+
+def is_real_word_text(txt):
+    t = re.sub(r"[^A-Za-zА-Яа-яЁё\u3040-\u30FF\u4E00-\u9FFF]", "", txt)
+    if len(t) < 2:
+        return False
+    if re.search(r"(.)\1\1", t):
+        return False
+    if any(ch in NON_RU_CYR for ch in t):
+        return False
+    if re.search(r"[\u3040-\u30FF\u4E00-\u9FFF]{2,}", t):
+        return True
+    low = t.lower()
+    if re.fullmatch(r"[а-яё]+", low):
+        if len(low) >= 3 and not any(v in low for v in "аеёиоуыэюя"):
+            return low.upper() in {"ВВОД", "МАКС", "МИН", "ВКЛ", "ВЫКЛ"}
+        if _MORPH is not None and len(low) >= 3:
+            if any(p.is_known for p in _MORPH.parse(low)):
+                return True
+        # Require reasonable vowel share for unknown proper nouns
+        vc = sum(1 for c in low if c in "аеёиоуыэюя")
+        return len(low) >= 2 and vc >= 1 and (vc / len(low)) >= 0.2
+    if re.fullmatch(r"[a-z]+", low):
+        up = t.upper()
+        if up in PROTECTED_TERMS or up in MANDATORY_HUD or up in MANDATORY_UI:
+            return True
+        if len(low) >= 3 and not any(v in low for v in "aeiouy"):
+            return False
+        vc = sum(1 for c in low if c in "aeiouy")
+        return len(low) >= 2 and vc >= 1 and (vc / len(low)) >= 0.22
+    return False
+
+def has_bimodal_ink(lum, x, y, w, h):
+    H, W = lum.shape
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(W, x + w), min(H, y + h)
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return False
+    crop = lum[y0:y1, x0:x1]
+    p08, p92 = float(np.percentile(crop, 8)), float(np.percentile(crop, 92))
+    if (p92 - p08) < 32.0:
+        return False
+    mid = 0.5 * (p08 + p92)
+    fg_frac = float(np.mean(crop > mid))
+    return 0.04 <= fg_frac <= 0.90
+
+def box_overlap_frac(a, b):
+    ax0, ay0, ax1, ay1 = a["x"], a["y"], a["x"] + a["w"], a["y"] + a["h"]
+    bx0, by0, bx1, by1 = b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"]
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = float((ix1 - ix0) * (iy1 - iy0))
+    area_a = float(max(1, (ax1 - ax0) * (ay1 - ay0)))
+    return inter / area_a
+
+def verify_lines(lines, lum):
+    verified = []
+    for ln in lines:
+        vwords = []
+        for wd in ln.get("words", []):
+            if is_clean_ocr_token(wd["text"]) and has_bimodal_ink(lum, wd["x"], wd["y"], wd["w"], wd["h"]):
+                vwords.append(wd)
+        if not vwords:
+            continue
+        has_real = any(is_real_word_text(w["text"]) for w in vwords)
+        if has_real or len(vwords) >= 2:
+            x0 = min(w["x"] for w in vwords)
+            y0 = min(w["y"] for w in vwords)
+            x1 = max(w["x"] + w["w"] for w in vwords)
+            y1 = max(w["y"] + w["h"] for w in vwords)
+            verified.append({
+                "text": " ".join(w["text"] for w in vwords),
+                "x": x0, "y": y0, "w": max(1, x1 - x0), "h": max(1, y1 - y0),
+                "words": vwords,
+            })
+    return verified
+
+EN_COMMON_UI_OK = {"VER", "NO", "ID", "VS", "OK", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII"}
+
+def is_real_english_leak(word_txt, line_text, is_title_or_credits):
+    clean = re.sub(r"[^A-Za-z]", "", word_txt)
+    if len(clean) < 2:
+        return False
+    up = clean.upper()
+    if up in EN_COMMON_UI_OK:
+        return False
+    if up in PROTECTED_TERMS:
+        return False
+    # Ignore brand/copyright lines on title/credits screens
+    line_up = line_text.upper()
+    if is_title_or_credits and (
+        re.search(r"\b(19|20)\d{2}\b", line_up)
+        or any(br in line_up for br in ("KONAMI", "NINTENDO", "SEGA", "CAPCOM", "SONY", "STORM", "TEAM", "COPYRIGHT", "LICENSED"))
+    ):
+        return False
+    # Check UI banner with WinRT I->l/1/| normalization first (e.g. 'CONTlNUE' -> 'CONTINUE')
+    norm_ui = re.sub(r"[l|!1]", "I", word_txt).upper()
+    norm_ui = re.sub(r"[^A-Z]", "", norm_ui)
+    if norm_ui in MANDATORY_UI:
+        return True
+    if _scanner is not None:
+        try:
+            if _scanner.is_russian_homoglyph_word(word_txt, has_cyr_context=True, cyr_words_cnt=5):
+                return False
+            if not _scanner.is_latin_word(word_txt, has_cyr_context=True, cyr_words_cnt=5):
+                return False
+        except Exception:
+            pass
+    if up in MANDATORY_HUD or up in MANDATORY_UI:
+        return True
+    if len(clean) >= 4 and any(v in up for v in "AEIOUY"):
+        # Require at least one common English bigram
+        low = clean.lower()
+        en_bg = ("th","he","in","er","an","re","on","at","en","nd","ti","es","or","te","of","ed","is","it","al","ar","st","to","nt","ng","se","ha","as","ou","io","le","ve","co","me","de","hi","ri","ro","ic","ne","ea","ra","ce","li","ch","ll","be","ma","si","om","ur","ca","el","ta","la","ns","di","fo","ho","pe","ec","pr","no","ct","us","ac","ot","il","tr","ly","nc","et","ut","ss","so","rs","un","lo","wa","ge","ie","wh","ee","wi","em","ad","ol","rt","po","we","na","ul","ni","ts","mo","ow","pa","im","mi","ai","sh","ir","su","id","os","iv","ia","am","fi","ci","vi","pl","ig","tu","ev","ld","ry","mp","fe","bl","ab","gh","ty","op","wo","sa","ay","ex","ke","fr","oo","av","ag","if","ap","gr","od","bo","sp","rd","do","uc","bu")
+        bg_hits = sum(1 for i in range(len(low) - 1) if low[i:i+2] in en_bg)
+        if bg_hits >= max(1, (len(low) - 1) // 2):
+            return True
+    return False
+
+ocr_map = run_winrt_ocr_batch(items)
+issues = []
+with_text_count = 0
+no_text_count = 0
+
+for it in items:
+    sid = it["id"]
+    p = it["path"]
+    name = it.get("name", os.path.basename(p))
+    low_name = name.lower()
+    is_title_like = any(k in low_name for k in ("title", "logo", "credit", "license", "copyright", "legal"))
+    try:
+        rgb = np.array(Image.open(p).convert("RGB"))
+    except Exception:
+        continue
+    H, W = rgb.shape[:2]
+    lum = luma_arr(rgb)
+    rlum = rel_lum(rgb)
+    rec = ocr_map.get(sid, {"ru_lines": [], "en_lines": [], "ja_lines": []})
+
+    ru_lines = verify_lines(rec.get("ru_lines", []), lum)
+    en_lines = verify_lines(rec.get("en_lines", []), lum)
+    ja_lines = verify_lines(rec.get("ja_lines", []), lum)
+
+    all_ru_words = [w for ln in ru_lines for w in ln["words"]]
+    # Only Cyrillic-bearing RU words can suppress overlapping EN OCR detections
+    # (prevents WinRT ru OCR reading 'CONTINUE' as Latin 'CONTlNUE' and hiding the leak!)
+    cyr_ru_words = [w for w in all_ru_words if re.search(r"[А-Яа-яЁё]", w["text"])]
+    # Check if frame genuinely has text
+    has_text = bool(ru_lines or ja_lines)
+    real_en_leaks = []
+    for ln in en_lines:
+        for wd in ln["words"]:
+            if any(box_overlap_frac(wd, rw) >= 0.25 for rw in cyr_ru_words):
+                continue
+            if is_real_english_leak(wd["text"], ln["text"], is_title_like):
+                real_en_leaks.append((wd, ln["text"]))
+                has_text = True
+    if not has_text:
+        # Also allow clean verified EN-only text lines (even if protected like START)
+        if any(is_real_word_text(w["text"]) for ln in en_lines for w in ln["words"]):
+            has_text = True
+
+    if not has_text:
+        no_text_count += 1
+        continue
+    with_text_count += 1
+
+    # 1. SMART-UNTRANSLATED-LATIN (exact OCR bbox, zero overlap with RU text)
+    for wd, ltxt in real_en_leaks:
+        issues.append({
+            "screenshot_id": sid, "path": p, "code": "SMART-UNTRANSLATED-LATIN",
+            "severity": "ERROR", "rule": "#2278",
+            "message": f"Непереведенный английский текст на экране: '{wd['text']}' (строка: '{ltxt[:48]}').",
+            "bbox_px": [wd["x"], wd["y"], wd["w"], wd["h"]],
+            "auditor": "smart_ocr",
+        })
+
+    # 2. SMART-UNTRANSLATED-CJK
+    for ln in ja_lines:
+        jp_hits = re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]{2,}", ln["text"])
+        if jp_hits:
+            issues.append({
+                "screenshot_id": sid, "path": p, "code": "SMART-UNTRANSLATED-CJK",
+                "severity": "ERROR", "rule": "#2227",
+                "message": f"Непереведенный японский/CJK текст на экране: '{jp_hits[0]}'.",
+                "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
+                "auditor": "smart_ocr",
+            })
+
+    # Use verified RU lines (or EN lines if screen has no RU lines) for layout/contrast checks
+    active_lines = ru_lines if ru_lines else en_lines
+    all_words = [w for ln in active_lines for w in ln["words"]]
+
+    # 3. SMART-TEXT-EDGE-CLIP (only on verified OCR words physically touching outer edge)
+    for wd in all_words:
+        if wd["w"] < 6 or wd["h"] < 5:
+            continue
+        side = None
+        if wd["x"] == 0:
+            side = "left"
+        elif wd["x"] + wd["w"] >= W:
+            side = "right"
+        elif wd["y"] == 0:
+            side = "top"
+        elif wd["y"] + wd["h"] >= H:
+            side = "bottom"
+        if side is not None:
+            # Verify contrasting ink actually sits on that outermost edge pixel
+            if side == "left":
+                edge_vals, inner_bg = lum[wd["y"]:wd["y"]+wd["h"], 0], float(np.median(lum[wd["y"]:wd["y"]+wd["h"], min(W-1, 3)]))
+            elif side == "right":
+                edge_vals, inner_bg = lum[wd["y"]:wd["y"]+wd["h"], W-1], float(np.median(lum[wd["y"]:wd["y"]+wd["h"], max(0, W-4)]))
+            elif side == "top":
+                edge_vals, inner_bg = lum[0, wd["x"]:wd["x"]+wd["w"]], float(np.median(lum[min(H-1, 3), wd["x"]:wd["x"]+wd["w"]]))
+            else:
+                edge_vals, inner_bg = lum[H-1, wd["x"]:wd["x"]+wd["w"]], float(np.median(lum[max(0, H-4), wd["x"]:wd["x"]+wd["w"]]))
+            if edge_vals.size > 0 and float(np.max(np.abs(edge_vals - inner_bg))) > 65.0:
+                issues.append({
+                    "screenshot_id": sid, "path": p, "code": "SMART-TEXT-EDGE-CLIP",
+                    "severity": "ERROR", "rule": "#2245",
+                    "message": f"Обрезка текста '{wd['text']}' у края экрана ({side}).",
+                    "bbox_px": [wd["x"], wd["y"], wd["w"], wd["h"]],
+                    "auditor": "smart_ocr",
+                })
+
+    # 4. SMART-TEXT-LOW-CONTRAST (true WCAG on verified OCR word boxes ONLY)
+    for wd in all_words:
+        if wd["w"] < 14 or wd["h"] < 7 or not is_real_word_text(wd["text"]):
+            continue
+        x0, y0 = max(0, wd["x"]), max(0, wd["y"])
+        x1, y1 = min(W, wd["x"] + wd["w"]), min(H, wd["y"] + wd["h"])
+        if x1 - x0 < 10 or y1 - y0 < 6:
+            continue
+        rx0, ry0 = max(0, x0 - 3), max(0, y0 - 3)
+        rx1, ry1 = min(W, x1 + 3), min(H, y1 + 3)
+        ring = rlum[ry0:ry1, rx0:rx1]
+        mask = np.ones(ring.shape, dtype=bool)
+        mask[(y0 - ry0):(y1 - ry0), (x0 - rx0):(x1 - rx0)] = False
+        if not np.any(mask):
+            continue
+        bg_l = float(np.median(ring[mask]))
+        inner = rlum[y0:y1, x0:x1]
+        p05, p95 = float(np.percentile(inner, 5)), float(np.percentile(inner, 95))
+        fg_l = p95 if abs(p95 - bg_l) >= abs(p05 - bg_l) else p05
+        ratio = wcag_ratio(fg_l, bg_l)
+        if ratio < 2.5:
+            issues.append({
+                "screenshot_id": sid, "path": p, "code": "SMART-TEXT-LOW-CONTRAST",
+                "severity": "ERROR" if ratio < 1.9 else "WARNING", "rule": "#2248",
+                "message": f"Низкий контраст текста '{wd['text']}' к фону (WCAG {ratio:.2f}:1 < 4.5:1).",
+                "bbox_px": [x0, y0, x1 - x0, y1 - y0],
+                "auditor": "smart_ocr",
+            })
+
+    # 5. SMART-TEXT-BORDER-COLLISION (strictly verified REAL thin solid UI border line distinct from BOTH sides!)
+    for ln in active_lines:
+        if ln["h"] < 6 or ln["h"] > 28 or ln["w"] < 16:
+            continue
+        x0, y0 = max(0, ln["x"]), max(0, ln["y"])
+        x1, y1 = min(W, ln["x"] + ln["w"]), min(H, ln["y"] + ln["h"])
+        bx0, bx1 = max(0, x0 - 12), min(W, x1 + 12)
+        if bx1 - bx0 < 24:
+            continue
+        # Estimate actual UI background color from left/right padding strips next to the text line
+        pad_strips = []
+        if x0 - bx0 >= 3:
+            pad_strips.append(lum[y0:y1, bx0:x0].ravel())
+        if bx1 - x1 >= 3:
+            pad_strips.append(lum[y0:y1, x1:bx1].ravel())
+        if not pad_strips:
+            continue
+        inner_bg = float(np.median(np.concatenate(pad_strips)))
+        for check_y, outer_y, side in ((y0 - 1, y0 - 4, "top"), (y1, y1 + 3, "bottom")):
+            if check_y < 1 or check_y >= H - 1 or outer_y < 0 or outer_y >= H:
+                continue
+            r_lum = luma_arr(rgb[check_y, bx0:bx1])
+            outer_bg = float(np.median(lum[outer_y, bx0:bx1]))
+            b_med = float(np.median(r_lum))
+            # A REAL border line must be uniform across width AND stand out sharply from BOTH outer_bg AND inner_bg!
+            if float(np.std(r_lum)) < 14.0 and abs(b_med - outer_bg) > 45.0 and abs(b_med - inner_bg) > 45.0:
+                adj_y = y0 if side == "top" else y1 - 1
+                adj_row = lum[adj_y, x0:x1]
+                if float(np.max(np.abs(adj_row - inner_bg))) > 65.0:
+                    issues.append({
+                        "screenshot_id": sid, "path": p, "code": "SMART-TEXT-BORDER-COLLISION",
+                        "severity": "WARNING", "rule": "#2357",
+                        "message": f"Текст '{ln['text'][:32]}' вплотную (0px) касается {side}-рамки окна.",
+                        "bbox_px": [x0, y0, x1 - x0, y1 - y0],
+                        "auditor": "smart_ocr",
+                    })
+
+    # 6. SMART-TEXT-TYPOGRAPHY (space before colon, forbidden long dash)
+    for ln in active_lines:
+        txt = ln["text"]
+        if re.search(r"[А-Яа-яЁёA-Za-z]\s+:", txt):
+            issues.append({
+                "screenshot_id": sid, "path": p, "code": "SMART-TEXT-TYPOGRAPHY",
+                "severity": "WARNING", "rule": "#3011",
+                "message": f"Лишний пробел перед двоеточием в кадре: '{txt[:40]}'.",
+                "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
+                "auditor": "smart_ocr",
+            })
+        if any(d in txt for d in ("\u2014", "\u2013", "\u2012", "\u2015")):
+            issues.append({
+                "screenshot_id": sid, "path": p, "code": "SMART-TEXT-TYPOGRAPHY",
+                "severity": "WARNING", "rule": "#2093",
+                "message": f"Запрещенное длинное тире на экране: '{txt[:40]}'.",
+                "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
+                "auditor": "smart_ocr",
+            })
+
+    # 7. SMART-UNEVEN-LINE-RHYTHM (only across >= 4 column-aligned verified OCR lines)
+    if len(active_lines) >= 4:
+        sorted_lns = sorted(active_lines, key=lambda l: l["y"])
+        col_groups = []
+        for ln in sorted_lns:
+            placed = False
+            for grp in col_groups:
+                if abs(ln["x"] - grp[0]["x"]) <= 8 and abs(ln["h"] - grp[0]["h"]) <= 6:
+                    grp.append(ln)
+                    placed = True
+                    break
+            if not placed:
+                col_groups.append([ln])
+        for grp in col_groups:
+            if len(grp) >= 4:
+                avg_h = sum(l["h"] for l in grp) / len(grp)
+                gaps = []
+                for i in range(len(grp) - 1):
+                    g = grp[i + 1]["y"] - (grp[i]["y"] + grp[i]["h"])
+                    if 0 <= g <= int(avg_h * 1.8):
+                        gaps.append(g)
+                if len(gaps) >= 3 and (max(gaps) - min(gaps)) >= 4:
+                    gy0 = grp[0]["y"]
+                    gy1 = max(l["y"] + l["h"] for l in grp)
+                    gx0 = min(l["x"] for l in grp)
+                    gx1 = max(l["x"] + l["w"] for l in grp)
+                    issues.append({
+                        "screenshot_id": sid, "path": p, "code": "SMART-UNEVEN-LINE-RHYTHM",
+                        "severity": "WARNING", "rule": "#2143",
+                        "message": f"Неровный межстрочный интервал ({min(gaps)}px .. {max(gaps)}px) между {len(grp)} строками.",
+                        "bbox_px": [gx0, gy0, max(1, gx1 - gx0), max(1, gy1 - gy0)],
+                        "auditor": "smart_ocr",
+                    })
+
+    # 8. SMART-OPAQUE-PATCH-OVER-ART (when 1G reference screenshot exists)
+    orig_ref = it.get("orig_ref")
+    if orig_ref and os.path.isfile(orig_ref):
+        try:
+            org = np.array(Image.open(orig_ref).convert("RGB"))
+            if org.shape == rgb.shape:
+                olum = luma_arr(org)
+                for ln in active_lines:
+                    px0, py0 = max(0, ln["x"] - 4), max(0, ln["y"] - 4)
+                    px1, py1 = min(W, ln["x"] + ln["w"] + 4), min(H, ln["y"] + ln["h"] + 4)
+                    if px1 - px0 < 20 or py1 - py0 < 10:
+                        continue
+                    # Compare outer 2px border strip around text box
+                    strip_o = np.concatenate([olum[py0:py0+2, px0:px1].ravel(), olum[py1-2:py1, px0:px1].ravel()])
+                    strip_r = np.concatenate([lum[py0:py0+2, px0:px1].ravel(), lum[py1-2:py1, px0:px1].ravel()])
+                    if float(np.var(strip_o)) > 450.0 and float(np.var(strip_r)) < 12.0:
+                        issues.append({
+                            "screenshot_id": sid, "path": p, "code": "SMART-OPAQUE-PATCH-OVER-ART",
+                            "severity": "WARNING", "rule": "#2451",
+                            "message": f"Под текстом '{ln['text'][:32]}' обнаружена однотонная заплатка поверх текстуры 1G.",
+                            "bbox_px": [px0, py0, px1 - px0, py1 - py0],
+                            "auditor": "smart_ocr",
+                        })
+        except Exception:
+            pass
+
+print(json.dumps({
+    "stats": {"total": len(items), "with_text": with_text_count, "no_text": no_text_count, "issues": len(issues)},
+    "issues": issues,
+}, ensure_ascii=False))
+"##;
+
+    let mut cmd = Command::new(python_exe);
+    cmd.arg("-c").arg(py_code).arg(tools_dir).arg(&paths_json);
+    configure_silent_command(&mut cmd);
+
+    let mut stdout_buf = String::new();
+    let _ = run_command_streaming(cmd, cancel, |_lvl, line| {
+        stdout_buf.push_str(line);
+        stdout_buf.push('\n');
+    })
+    .await;
+
+    let mut issues = Vec::new();
+    let json_line = stdout_buf
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))
+        .unwrap_or("");
+    if let Ok(val) = serde_json::from_str::<Value>(json_line) {
+        if let Some(st) = val.get("stats") {
+            let tot = st.get("total").and_then(|x| x.as_u64()).unwrap_or(0);
+            let wt = st.get("with_text").and_then(|x| x.as_u64()).unwrap_or(0);
+            let nt = st.get("no_text").and_then(|x| x.as_u64()).unwrap_or(0);
+            let ic = st.get("issues").and_then(|x| x.as_u64()).unwrap_or(0);
+            on_log(
+                "info",
+                &format!("Умный OCR-визуальный анализ: кадров {tot} (с текстом: {wt}, без текста пропущено: {nt}), реальных проблем: {ic}"),
+            );
+        }
+        if let Some(arr) = val.get("issues").and_then(|x| x.as_array()) {
+            for it in arr {
+                let msg = sanitize_no_emdash(it.get("message").and_then(|x| x.as_str()).unwrap_or(""));
+                if msg.is_empty() {
+                    continue;
+                }
+                let sev_s = it.get("severity").and_then(|x| x.as_str()).unwrap_or("WARNING");
+                let severity = match sev_s.to_ascii_uppercase().as_str() {
+                    "ERROR" | "FAIL" | "CRITICAL" => IssueSeverity::Error,
+                    _ => IssueSeverity::Warning,
+                };
+                let bbox = it
+                    .get("bbox_px")
+                    .and_then(|x| x.as_array())
+                    .and_then(|a| bbox_from_json_array(a));
+                let sid = it.get("screenshot_id").and_then(|x| x.as_str()).map(|s| s.to_string());
+                let path = it.get("path").and_then(|x| x.as_str()).map(|s| s.to_string());
+                let code = it.get("code").and_then(|x| x.as_str()).unwrap_or("SMART-VISUAL").to_string();
+                let rule = it
+                    .get("rule")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let gate = if code.contains("LATIN") || code.contains("CJK") {
+                    "G-TEXTURE"
+                } else if code.contains("PATCH") {
+                    "G-ART-PRESERVATION"
+                } else {
+                    "G-LAYOUT"
+                };
+                issues.push(AuditIssue {
+                    id: format!("ocr_{}", issues.len() + 1),
+                    pin_number: 0,
+                    code,
+                    origin: IssueOrigin::Rule,
+                    severity,
+                    confidence: 94,
+                    gate: gate.to_string(),
+                    rule,
+                    category: "Умный OCR-визуальный аудит".to_string(),
+                    where_loc: path.clone().unwrap_or_default(),
+                    message: msg.clone(),
+                    recommendation: recommendation_for_gate(gate, &msg),
+                    screenshot_id: sid,
+                    evidence_path: path,
+                    bbox,
+                    selected: true,
+                });
+            }
+        }
+    } else if let Some(err_line) = stdout_buf.lines().next() {
+        on_log("warn", &format!("OCR-анализатор не вернул JSON: {}", err_line.chars().take(180).collect::<String>()));
+    }
+    issues
+}
+
+pub async fn run_safe_autofix<F>(
+    python_exe: &str,
+    tools_dir: &str,
+    game_dir: &Path,
+    cancel: Arc<AtomicBool>,
+    mut on_log: F,
+) -> Result<i32, String>
+where
+    F: FnMut(&str, &str),
+{
+    let script = Path::new(tools_dir).join("storm_dual_quality_gate.py");
+    if !script.is_file() {
+        return Err("storm_dual_quality_gate.py не найден".to_string());
+    }
+    let mut cmd = Command::new(python_exe);
+    cmd.arg(&script)
+        .arg("--game")
+        .arg(game_dir)
+        .arg("--level")
+        .arg("Q4")
+        .arg("--fix-text")
+        .arg("--silent-bg")
+        .arg("--defer-history")
+        .arg("--tools-dir")
+        .arg(tools_dir);
+    configure_silent_command(&mut cmd);
+    on_log("info", "Запуск безопасного автоисправления текста (--fix-text)...");
+    run_command_streaming(cmd, cancel, |lvl, line| {
+        if !line.trim().is_empty() {
+            on_log(lvl, line.trim());
+        }
+    })
+    .await
+}

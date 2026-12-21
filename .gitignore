@@ -1,8 +1,8 @@
-# STORM Clean Git Standard
-Files/
-build/
-dist/
-node_modules/
-*.exe
-*.pfx
+/target
+/Files
+/WORK
+*.bak
+*.tmp
+*.log
 .storm-secrets/
+*storm_git_token*
