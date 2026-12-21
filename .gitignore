@@ -1,0 +1,8 @@
+# STORM Clean Git Standard
+Files/
+build/
+dist/
+node_modules/
+*.exe
+*.pfx
+.storm-secrets/
