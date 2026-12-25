@@ -402,7 +402,7 @@
 
   function renderAboutTab() {
     if (!appState) return;
-    const ver = appState.version || "2.6.0";
+    const ver = appState.version || "2.6.1";
     const av = document.getElementById("aboutVersion");
     if (av) av.textContent = ver;
     const modeLabel = appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst");
@@ -2016,7 +2016,7 @@
   function openUpdateModal(info) {
     if (!info) return;
     activeUpdateInfo = info;
-    document.getElementById("updCurVer").textContent = info.current_version || (appState && appState.version) || "2.6.0";
+    document.getElementById("updCurVer").textContent = info.current_version || (appState && appState.version) || "2.6.1";
     document.getElementById("updNewVer").textContent = info.latest_version || "";
     document.getElementById("updNotesBox").textContent = info.notes || info.title || "";
     document.getElementById("updProgWrap").classList.add("hidden");

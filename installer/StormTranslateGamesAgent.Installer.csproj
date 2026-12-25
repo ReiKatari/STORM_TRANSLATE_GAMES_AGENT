@@ -6,15 +6,15 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>..\assets\AppIcon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <AssemblyName>STORM_TRANSLATE_GAMES_AGENT_2.6.0_Setup</AssemblyName>
+    <AssemblyName>STORM_TRANSLATE_GAMES_AGENT_2.6.1_Setup</AssemblyName>
     <AssemblyTitle>STORM TRANSLATE GAMES AGENT</AssemblyTitle>
     <Title>STORM TRANSLATE GAMES AGENT</Title>
     <RootNamespace>StormTranslateGamesAgent.Installer</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>2.6.0</Version>
-    <AssemblyVersion>2.6.0.0</AssemblyVersion>
-    <FileVersion>2.6.0.0</FileVersion>
+    <Version>2.6.1</Version>
+    <AssemblyVersion>2.6.1.0</AssemblyVersion>
+    <FileVersion>2.6.1.0</FileVersion>
     <Product>STORM TRANSLATE GAMES AGENT</Product>
     <Company>STORM TEAM</Company>
     <Copyright>Copyright (c) 2026 STORM TEAM. All rights reserved.</Copyright>
