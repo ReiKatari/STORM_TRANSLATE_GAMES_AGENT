@@ -1,65 +1,364 @@
-<p align="center"><img src="assets/icon.png" width="160" alt="STORM TRANSLATE GAMES AGENT"></p>
+<p align="center">
+  <img src="assets/icon.png" alt="STORM TRANSLATE GAMES AGENT" width="128" height="128"/>
+</p>
 
 <h1 align="center">STORM TRANSLATE GAMES AGENT</h1>
 
-<p align="center"><strong>Универсальный комбайн на Rust для контроля качества локализаций, глубокого разбора игр, встроенного перевода и обратной разработки</strong></p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Rust-Native-8b5cf6?style=for-the-badge&logo=rust&logoColor=white" alt="Rust"/>
+  <img src="https://img.shields.io/badge/WebView2-Edge-06b6d4?style=for-the-badge" alt="WebView2"/>
+  <img src="https://img.shields.io/badge/Tokio-Async-3b82f6?style=for-the-badge" alt="Tokio"/>
+  <img src="https://img.shields.io/badge/STORM-Q16_Absolute-10b981?style=for-the-badge" alt="Q16 Absolute"/>
+  <img src="https://img.shields.io/badge/Windows-DPAPI-f59e0b?style=for-the-badge" alt="Windows DPAPI"/>
+  <img src="https://img.shields.io/badge/CAT-TMX_TBX_XLIFF-38bdf8?style=for-the-badge" alt="CAT Workbench"/>
+  <img src="https://img.shields.io/badge/Languages-16-ec4899?style=for-the-badge" alt="16 Languages"/>
+</p>
 
----
+## Описание
 
-## О проекте
+**STORM TRANSLATE GAMES AGENT** - универсальное настольное приложение на Rust для Windows в единой дизайн-системе **STORM AURORA FLUID**. Программа объединяет два рабочих пространства: **Аудит QA** (полная проверка локализаций по стандарту **STORM Q16 Absolute**: 3 400 правил, 150 блоков, 47 гейтов, 43 измерения качества и 222 проверки линтера плюс анализ за пределами правил) и **Разбор игры** (извлечение и редактирование текста, текстур, субтитров, CAT-центр, инструменты реверс-инжиниринга, снятие региональных ограничений, патчи багов оригинала `1G` и безопасная сборка пропатченных копий).
 
-**STORM TRANSLATE GAMES AGENT** (`STORM TG AGENT`) - настольное приложение для Windows на **Rust** и **WebView2**, созданное в едином визуальном стиле экосистемы **STORM**. Программа объединяет два рабочих режима: **Аудит QA** (полная автоматическая проверка по всем правилам STORM и за их пределами) и **Разбор игры** (извлечение и редактирование текста, текстур, субтитров, снятие защиты и регионов, исправление багов оригинала и безопасная сборка копии файла).
+<details>
+<summary><strong>Скриншоты интерфейса</strong></summary>
 
----
+<p align="center">
+  <img src="assets/screenshots/01_qa_overview.png" alt="Главная панель аудита QA STORM TRANSLATE GAMES AGENT" width="900"/>
+</p>
+<p align="center">
+  <img src="assets/screenshots/02_studio.png" alt="Рабочий режим Разбор игры и CAT-центр" width="900"/>
+</p>
+<p align="center">
+  <img src="assets/screenshots/03_settings_about.png" alt="Настройки и вкладка О программе STORM TRANSLATE GAMES AGENT" width="900"/>
+</p>
+
+</details>
+
+## Происхождение и форки
+
+STORM TRANSLATE GAMES AGENT является полностью оригинальной разработкой **STORM TEAM**, созданной с нуля на Rust с нативной оболочкой Windows (`tao` + `wry` WebView2). Архитектура интерфейса, темы, акценты, встроенные офлайн-шрифты, системный трей, автообновление и единый установщик полностью соответствуют стандартам экосистемы **STORM**.
+
+## Описание технологического стека
+
+- **Нативное ядро на Rust**: многопоточный рантайм `tokio`, безопасный встроенный парсер `Ren'Py .rpa` на чистом Rust (без `pickle.loads`), строгая санитизация имен файлов из архивов, криптография `sha2`, сжатие `flate2`, `crc32fast`, обработка изображений `image`, работа с архивами `zip`, регулярные выражения `regex` и декодирование `encoding_rs`.
+- **Отказоустойчивое хранилище и безопасность**: шифрование API-ключа переводчика через **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`), маскирование ключа на границе IPC, атомарная запись через `sync_all` + `MoveFileExW` с уникальными временными файлами, резервная копия `settings.json.bak`, карантин поврежденных файлов, валидация IPC `open_path` и прямой запуск внешних утилит без командной оболочки.
+- **Оболочка Windows**: `tao` и `wry` (WebView2 с изоляцией данных в `%LOCALAPPDATA%\STORM TRANSLATE GAMES AGENT` или `data/` рядом с маркером `.portable`), безрамочный заголовок с кнопкой сворачивания сайдбара, 30-пиксельная нижняя строка состояния, чистые заголовки панели задач, кастомный системный трей на 16 языках без белых рамок и нативный Win32 `TaskbarController`.
+- **Интерфейс**: 100% офлайн HTML/CSS/JS с 34 встроенными WOFF2-шрифтами (без внешних CDN), 9 канонических тем оформления, 13 акцентов, 11 шрифтов (`Century Gothic` по умолчанию), изменяемое по размеру 4-вкладочное окно настроек (`Оформление`, `Система`, `Резервная копия`, `О программе`), живой предпросмотр, интерактивная инструкция (`F1`), полная поддержка RTL (`ar`/`ur`) и 16 языков в алфавитном порядке на родном языке.
+- **Автообновление и установщик**: тихая проверка обновлений при запуске через два зеркала (**STORM GAMES WORLD** и **GitHub**), проверка HTTPS-хостов, SHA-256 и цифровой подписи Authenticode (`WinVerifyTrust`), плюс единый установщик **STORM INSTALLER** на .NET Windows Forms (стандартный и портативный режимы, тихая установка `/S` и чистое удаление).
 
 ## Ключевые возможности
 
-- **Полный аудит качества по стандарту STORM**: проверка перетаскиваемой игры (папка проекта, ROM/ISO/CHD/EXE/архив, папка пачки игр или скриншоты) по **3 059 правилам**, **129 блокам**, **28 гейтам** (`G-RULES` - `G-ULTRA`), **175 проверкам линтера** и 30-мерной шкале качества (`Q0` - `Q10 Ultra`).
-- **Анализ за пределами правил**: встроенный движок компьютерного зрения (поиск заплат, дыр, утечек прозрачности `#FF00FF`, обрезки текста, низкого контраста, полос VRAM и сравнения `1G` против локализации), глубокий текстовый линтер (смешанные скрипты, запрещенные тире, кракозябры, утечки CJK и английского UI, сокращения) и бинарная проверка заголовков и контрольных сумм ROM/ZIP.
-- **Подробный технический паспорт и сводка пачки игр**: для каждой открытой игры и для целой пачки игр (например, каталоги с архивами MS-DOS / eXoDOS или ROM) формируется подробная карточка и таблица: категория, платформа, CPU, порядок байт, движок, формат/маппер, обнаруженное сжатие, пакеры, кодировки, размер, SHA-256, контрольная сумма, банки памяти, таблицы указателей, свободное место, внутренние контейнеры, число строк (фиксированные vs сжатые), текстур, медиа, защит и багов `1G`, а также рекомендуемые ядра RetroArch и копирование в `Markdown` / `JSON`.
-- **Полная работа с архивами Microsoft MS-DOS / eXoDOS и консолей**: перетаскивайте игры прямо в архивах `.zip`, `.dosz` и `.7z`, редактируйте тексты, текстуры (включая `IFF LBM/PBM` и `PCX`) и субтитры, и собирайте готовый пропатченный архив в один клик. Нетронутые образы дисков и аудиопотоки копируются напрямую без пересжатия (`raw_copy_file`), итоговый SHA-256 считается потоково, а готовый архив сразу запускается в `DOSBox Pure / RetroArch`.
-- **Профессиональный CAT-центр (`TM`, Глоссарий, QA)**:
-  - постоянная **Память переводов (TM)** с точным и нечетким (Fuzzy) поиском, конкордансом, предпереводом (`100%` / `85%`) и импортом/экспортом `.TMX 1.4`;
-  - интерактивный **Глоссарий (Termbase)** с импортом/экспортом `.TBX` / `.CSV` / `.JSON`, флагом "Не переводить", кликабельными пилюлями вставки в строке и автоматическим контролем терминов;
-  - расширенные CAT-проверки (разнобой переводов одинаковых строк, числа, баланс скобок `() [] «»`, двойные пробелы), статусы `Принято` / `Проверка` с автосохранением принятых пар в TM, фильтр по исходному файлу, индикатор прогресса и горячие клавиши (`Ctrl+Enter`, `Alt+Up/Down`, `Ctrl+H`, `Ctrl+Z/Y`);
-  - расширенный поиск и замена (`Regex`, регистр, слово целиком, область, предпросмотр совпадений), **Псевдолокализация** и экспорт/импорт в `JSON`, `CSV`, `Gettext .PO`, `XLIFF 1.2`, `TMX 1.4` и `Atlas Script .TXT`.
-- **Симулятор диалогового окна и ширины VWF**: предпросмотр реплики с пресетами платформ (`NES`, `SNES`, `GB/GBC`, `GBA`, `Sega MD`, `PS1`, `MS-DOS 40/80ch`, `HD UI`), постраничной разбивкой по `[WAIT]`, подсчетом точной ширины каждой строки в пикселях, подсветкой переполнения и автопереносом в один клик.
-- **Профессиональный редактор тайлов и текстур**: кисть, ластик, заливка (`Flood Fill`), линия, прямоугольник, пипетка, текст, зум `1x`-`12x`, сетка тайлов `8x8`/`16x16`, отражение `H`/`V`, `Undo`/`Redo`, слой сравнения `1G` и палитра цветов из самой текстуры (`#2196`).
-- **Разбор игры, правка на лету и ветвление**: построчный вывод всего текста (с автосклейкой жестко перенесенных абзацев `.TXT`/`.DOC`/`.MSG`, подсветкой управляющих кодов `[WAIT]`/`{NAME}`/`%d` и проверкой лимита байт), ролики и субтитры с автопереводом, ветки и контрольные точки, гибридный многодвижковый переводчик (TM -> глоссарий -> пользовательская инструкция стиля -> Gemini, Claude, OpenAI, DeepSeek, OpenRouter, DeepL, Ollama/LM Studio и бесплатный Google NMT) и безопасное вшивание правок в копию файла или архива.
-- **Подробная диагностика ошибок сборки**: если после правок не удается собрать новый файл (оптический образ `.iso`/`.chd`/`.rvz`, `.rar`, сжатый поток без рекомпрессии, превышение лимита слота, отсутствие правок или блокировка файла), программа не портит исходник, сохраняет манифест `storm_patch_manifest.json` и выводит подробную **причину**, **рекомендацию** и таблицу пропущенных записей с копированием отчета.
-- **Поддержка всех платформ и движков**: более **830 платформ** в 13 категориях (аркады, консоли, портативные системы, ПК, MS-DOS / eXoDOS `.zip`/`.dosz`/`.7z`, мобильные, ТВ-приставки, веб-игры и калькуляторы), включая нативные парсеры и переупаковщики `Konami VRC7` (`Lagrange Point` `1G` и `1M`), `Blue Byte XLD` (с полной поддержкой кириллицы `CP866`), `Westwood PAK/MIX`, `SSI DAX/GFFI`, `Infocom Z-Machine`, `AGOS GAMEPC`, `Bethesda BSA/TEXT.RSC`, `IFF LBM/PBM`, `PCX`, `PS1 TIM/ISO`, `GameCube/Wii/RVZ`, `Switch`, `Android ARSC`, `MSBT`, `BMG`, `Godot`, `Unreal Locres`, `GameMaker`, `Ren'Py`, `RPG Maker` и `Unity`.
-- **Инструменты обратной разработки, патчи и Diff**: карта банков и энтропии, поиск таблиц указателей, относительный поиск (включая японскую кану), аудит `.TBL`, интерактивный HEX-просмотрщик и дизассемблер (`6502`, `65816`, `Z80`, `M68K`, `x86-16`, `MIPS`, `ARM`, `PPC`, `SH-2`, `V810`, `WASM`), **экспорт и применение патчей `.IPS`/`.BPS`/`.UPS`**, **Hex Diff / Archive Diff** (сравнение оригинала со сборкой по байтам или по CRC32 записей внутри архива) и паспорт `romhack_engineering.json`.
-- **Снятие защиты, баги 1G и отправка в проект**: обнаружение региональных ограничений и известных багов оригинальных разработчиков с безопасными патчами в один клик, галерея размеченных скриншотов с ручной разметкой и копирование текста сразу со всеми скриншотами (`CF_UNICODETEXT` + `CF_HTML` + `CF_HDROP`) или сохранение пакета исправлений в `qa/fix_packets/`.
-- **Интерфейс STORM AURORA FLUID**: 9 тем (включая контрастную светлую тему `DAY`), 13 акцентов, 10 шрифтов, 11 языков с автоопределением языка системы, кастомные выпадающие списки, закрепленная компактная пагинация, закрытие всех модальных окон по `ESC` и режим **Close-to-Tray**.
+- **Полный аудит качества `Q16 Absolute`**: автоматическая проверка перетаскиваемой игры (папка проекта, ROM/ISO/CHD/EXE/архив, пачка игр или скриншоты) по **3 400 правилам**, **150 блокам**, **47 гейтам** (`G-RULES` - `G-ABSOLUTE`), **43-мерной шкале качества** (`Q0` - `Q16 Absolute`) и **222 проверкам линтера**.
+- **Анализ за пределами правил**: нативный CV-движок поиска заплат, дыр, утечек хромакея `#FF00FF`, обрезки текста, низкого контраста, мусора VRAM и сравнения `1G` против локализации, а также глубокий текстовый и бинарный линтер.
+- **Профессиональный CAT-центр и симулятор VWF**: память переводов (`TM`) с fuzzy-поиском и `.TMX 1.4`, глоссарий (`.TBX`/`.CSV`/`.JSON`), экспорт/импорт `JSON`, `CSV`, `Gettext .PO`, `XLIFF 1.2`, `TMX 1.4`, `Atlas .TXT`, псевдолокализация и симулятор диалогового окна VWF для популярных платформ.
+- **Разбор игры, текстуры и гибридный переводчик**: безопасный парсинг `Ren'Py .rpa`, `Blue Byte XLD`, `Westwood PAK/MIX`, `SSI DAX/GFFI`, `Infocom Z-Machine`, `AGOS GAMEPC`, `Bethesda BSA`, `Konami VRC7`, `PS1 TIM/ISO`, `MSBT`, `BMG`, `Godot`, `Unreal Locres`, `GameMaker`, `Unity`, пиксельный редактор текстур (`1x`-`12x`, `Undo`/`Redo`, слой `1G`) и переводчик (TM -> глоссарий -> Gemini, Claude, OpenAI, DeepSeek, OpenRouter, DeepL, Ollama/LM Studio, Google NMT).
+- **Обратная разработка и патчи**: карты банков и энтропии, таблицы указателей, относительный поиск, аудит `.TBL`, HEX-просмотрщик, дизассемблеры (`6502`, `65816`, `Z80`, `M68K`, `x86-16`, `MIPS`, `ARM`, `PPC`, `SH-2`, `V810`, `WASM`), экспорт/применение `.IPS`/`.BPS`/`.UPS` и `Hex/Archive Diff`.
+- **Тихий фоновый режим**: все проверки, сборка, распаковка архивов, OCR и тестовый запуск эмуляторов выполняются скрыто с пониженным приоритетом ЦП и без звука (`CREATE_NO_WINDOW`, `BELOW_NORMAL_PRIORITY_CLASS`, `STORM_QA_HIDDEN=1`, `SDL_AUDIODRIVER=dummy`).
 
----
+## Поддерживаемые платформы и форматы
 
-## Тихая фоновая работа
-
-Все фоновые проверки, сборка, чтение архивов, OCR и тестовый запуск эмуляторов выполняются скрыто с пониженным приоритетом ЦП и без звука (`CREATE_NO_WINDOW`, `BELOW_NORMAL_PRIORITY_CLASS`, `STORM_QA_HIDDEN=1`, `SDL_AUDIODRIVER=dummy`, `--silent-bg`), не перехватывая фокус окна.
-
----
+- **Операционная система**: Windows 10 / Windows 11 (64-bit, Microsoft Edge WebView2 Runtime).
+- **Форматы поставки**: подписанный установщик `Setup.exe` и портативный архив `Portable.zip`.
+- **Платформы игр**: аркады, консоли, портативные системы, ПК, MS-DOS / eXoDOS (`.zip`, `.dosz`, `.7z`), мобильные, веб-игры и другие категории.
+- **Локализация интерфейса, трея, установщика и документации**: 16 языков в алфавитном порядке на родном языке с автоопределением языка ОС и поддержкой RTL (`ar`/`ur`).
 
 ## Установка и запуск
 
-- **Переносная сборка (`Portable`)**: распакуйте архив `STORM_TRANSLATE_GAMES_AGENT_<версия>_Portable.zip` в любую папку и запустите `STORM TRANSLATE GAMES AGENT.exe` (рядом с файлом-маркером `.portable` настройки и проекты хранятся портативно).
-- **Перетаскивание (Drag-and-Drop)**: перетащите папку проекта, отдельный файл игры, архив MS-DOS/ROM или папку с пачкой игр прямо на окно программы.
+- **Стандартная установка**: скачайте файл `Setup.exe` со страницы релизов GitHub или STORM GAMES WORLD и запустите мастер установки. Путь по умолчанию: `C:\Program Files\STORM TRANSLATE GAMES AGENT`. Тихая установка поддерживается флагом `/S`.
+- **Портативный режим**: скачайте архив `Portable.zip`, распакуйте в любую папку и запустите `STORM TRANSLATE GAMES AGENT.exe`. Все данные и кэш WebView2 хранятся локально в папке `data/` рядом с маркером `.portable`, без записей в реестр.
+- **Сворачивание в трей**: включено по умолчанию и настраивается в `Настройки -> Система`.
 
----
+## Благодарности
 
-## Сборка из исходников и CLI
+- **Технологии и библиотеки**: Rust, `tao`, `wry`, `tokio`, `serde`, `chrono`, `sha2`, `base64`, `image`, `zip`, `flate2`, `crc32fast`, `regex`, `encoding_rs`, `rfd`, `windows-sys`, .NET Windows Forms и WebView2.
+- **Стандарты качества и криптографии**: стандарт локализаций STORM (`Q16 Absolute`), Windows DPAPI, WinHTTP и Authenticode (`WinVerifyTrust`).
+- **Дизайн-система и экосистема**: единая система оформления **STORM AURORA FLUID** от **STORM TEAM**.
 
-```powershell
-cargo test -j 4
-cargo build --release -j 4
-.\target\release\storm_translate_games_agent.exe
-```
+## Локализация и описание на 16 языках
 
-Консольные режимы без открытия окна:
+<details>
+<summary>Deutsch</summary>
 
-```powershell
-.\target\release\storm_translate_games_agent.exe --self-test
-.\target\release\storm_translate_games_agent.exe --cli-dossier "F:\путь\к\игре_или_папке" --json-out "dossier.json"
-.\target\release\storm_translate_games_agent.exe --cli-deconstruct "F:\путь\к\игре" --json-out "deconstruct.json"
-.\target\release\storm_translate_games_agent.exe --cli-audit "F:\путь\к\игре" --level Q10 --json-out "report.json"
-```
+<div>
+
+**Universelles Rust-Studio für Q16-Absolute-Lokalisierungs-QA, Spiel-Zerlegung, CAT-Übersetzung und Reverse Engineering**
+
+- Vollständiges QA-Audit nach STORM Q16 Absolute (3 400 Regeln, 150 Blöcke, 47 Gates, 43D-Bewertung, 222 Prüfungen)
+- Sichere reine Rust-Implementierung für Ren'Py `.rpa` ohne `pickle.loads`, Windows-DPAPI-Schlüsselschutz und strenge Dateinamensbereinigung
+- CAT-Zentrum (TMX/TBX/PO/XLIFF), VWF-Dialogsimulator, Pixel-Textureditor (`1x`-`12x`), Disassembler, IPS/BPS/UPS-Patches und Hex/Archive Diff
+- 9 Themen, 13 Akzente, 11 Offline-Schriftarten (`Century Gothic` Standard), 16 Sprachen (inkl. RTL), System-Tray und stille Auto-Updates
+
+Starten Sie `Setup.exe` für die Installation in `C:\Program Files\STORM TRANSLATE GAMES AGENT` oder entpacken Sie `Portable.zip`.
+
+</div>
+
+</details>
+
+<details>
+<summary>English</summary>
+
+<div>
+
+**All-in-one Rust desktop suite for Q16 Absolute localization QA, game deconstruction, CAT translation, and reverse engineering**
+
+- Full STORM Q16 Absolute auditing (3,400 rules, 150 blocks, 47 gates, 43D scorecard, 222 linter checks) plus native CV and text scanning
+- Memory-safe pure-Rust Ren'Py `.rpa` parser (zero `pickle.loads`), strict archive sanitization, Windows DPAPI API key encryption, and shell-free subprocess launches
+- CAT workbench (TMX/TBX/PO/XLIFF), VWF dialogue simulator, `1x`-`12x` pixel texture editor, disassemblers, IPS/BPS/UPS patches, and Hex/Archive Diff
+- 9 themes, 13 accents, 11 offline embedded fonts (`Century Gothic` default), 16 alphabetical languages (with RTL), themed tray, and dual-mirror silent auto-updates
+
+Run `Setup.exe` to install into `C:\Program Files\STORM TRANSLATE GAMES AGENT` or extract `Portable.zip` and launch `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>Español</summary>
+
+<div>
+
+**Suite universal en Rust para QA de localización Q16 Absolute, análisis de juegos, traducción CAT e ingeniería inversa**
+
+- Auditoría completa STORM Q16 Absolute (3 400 reglas, 150 bloques, 47 puertas, escala 43D, 222 comprobaciones)
+- Analizador seguro de `.rpa` en Rust puro (sin `pickle.loads`), cifrado Windows DPAPI y sanitización estricta de archivos
+- Centro CAT (TMX/TBX/PO/XLIFF), simulador VWF, editor de texturas (`1x`-`12x`), desensambladores, parches IPS/BPS/UPS y Diff
+- 9 temas, 13 acentos, 11 fuentes offline, 16 idiomas (con RTL), bandeja del sistema y actualizaciones automáticas silenciosas
+
+Ejecute `Setup.exe` o extraiga `Portable.zip` para iniciar `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>Français</summary>
+
+<div>
+
+**Suite Rust tout-en-un pour l'audit QA Q16 Absolute, l'extraction de jeux, la traduction CAT et la rétro-ingénierie**
+
+- Audit complet STORM Q16 Absolute (3 400 règles, 150 blocs, 47 portes, score 43D, 222 vérifications)
+- Analyseur `.rpa` sûr en Rust pur (sans `pickle.loads`), chiffrement Windows DPAPI et assainissement strict des archives
+- Centre CAT (TMX/TBX/PO/XLIFF), simulateur VWF, éditeur de textures (`1x`-`12x`), désassembleurs, patchs IPS/BPS/UPS et Diff
+- 9 thèmes, 13 accents, 11 polices hors ligne, 16 langues (dont RTL), zone de notification et mises à jour silencieuses
+
+Lancez `Setup.exe` ou extrayez `Portable.zip` pour exécuter `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>Italiano</summary>
+
+<div>
+
+**Suite Rust completa per audit QA Q16 Absolute, estrazione giochi, traduzione CAT e reverse engineering**
+
+- Audit completo STORM Q16 Absolute (3 400 regole, 150 blocchi, 47 gate, punteggio 43D, 222 controlli)
+- Parser `.rpa` sicuro in Rust puro (senza `pickle.loads`), crittografia Windows DPAPI e sanitizzazione archivi
+- Centro CAT (TMX/TBX/PO/XLIFF), simulatore VWF, editor texture (`1x`-`12x`), disassembler, patch IPS/BPS/UPS e Diff
+- 9 temi, 13 accenti, 11 font offline, 16 lingue (con RTL), system tray e aggiornamenti silenziosi
+
+Avvia `Setup.exe` o estrai `Portable.zip` per eseguire `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>Português (Brasil)</summary>
+
+<div>
+
+**Suíte Rust completa para auditoria QA Q16 Absolute, extração de jogos, tradução CAT e engenharia reversa**
+
+- Auditoria completa STORM Q16 Absolute (3 400 regras, 150 blocos, 47 portas, nota 43D, 222 verificações)
+- Parser `.rpa` seguro em Rust puro (sem `pickle.loads`), criptografia Windows DPAPI e sanitização de arquivos
+- Centro CAT (TMX/TBX/PO/XLIFF), simulador VWF, editor de texturas (`1x`-`12x`), desmontadores, patches IPS/BPS/UPS e Diff
+- 9 temas, 13 acentos, 11 fontes offline, 16 idiomas (com RTL), bandeja do sistema e atualizações silenciosas
+
+Execute `Setup.exe` ou extraia `Portable.zip` para iniciar `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>Tiếng Việt</summary>
+
+<div>
+
+**Bộ công cụ Rust toàn diện kiểm tra QA Q16 Absolute, phân tích game, dịch CAT và dịch ngược**
+
+- Kiểm tra đầy đủ STORM Q16 Absolute (3 400 quy tắc, 150 khối, 47 cổng, điểm 43D, 222 phép kiểm)
+- Trình đọc `.rpa` bằng Rust thuần an toàn (không dùng `pickle.loads`), mã hóa Windows DPAPI và lọc tên tệp nghiêm ngặt
+- Trung tâm CAT (TMX/TBX/PO/XLIFF), mô phỏng VWF, trình sửa texture (`1x`-`12x`), disassembler, vá IPS/BPS/UPS và Diff
+- 9 giao diện, 13 màu nhấn, 11 phông offline, 16 ngôn ngữ (có RTL), khay hệ thống và cập nhật nền im lặng
+
+Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>Беларуская</summary>
+
+<div>
+
+**Універсальны камбайн на Rust для аўдыту лакалізацый Q16 Absolute, разбору гульняў, CAT-перакладу і рэверс-інжынірынгу**
+
+- Поўны аўдыт па стандарце STORM Q16 Absolute (3 400 правіл, 150 блокаў, 47 гейтаў, ацэнка 43D, 222 праверкі)
+- Бяспечны парсер `.rpa` на чыстым Rust (без `pickle.loads`), шыфраванне Windows DPAPI і строгая санітызацыя архіваў
+- CAT-цэнтр (TMX/TBX/PO/XLIFF), сімулятар VWF, рэдактар тэкстур (`1x`-`12x`), дызасэмблеры, патчы IPS/BPS/UPS і Diff
+- 9 тэм, 13 акцэнтаў, 11 афлайн-шрыфтоў, 16 моў (з RTL), трэй і ціхія аўтаабнаўленні
+
+Запусціце `Setup.exe` або распакуйце `Portable.zip` і запусціце `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>Русский</summary>
+
+<div>
+
+**Универсальный комбайн на Rust для аудита локализаций Q16 Absolute, разбора игр, CAT-перевода и обратной разработки**
+
+- Полный аудит по стандарту STORM Q16 Absolute (3 400 правил, 150 блоков, 47 гейтов, оценка 43D, 222 проверки) плюс анализ за пределами правил
+- Безопасный парсер `Ren'Py .rpa` на чистом Rust (без `pickle.loads`), шифрование API-ключа через Windows DPAPI и строгая санитизация имен файлов из архивов
+- CAT-центр (TMX/TBX/PO/XLIFF), симулятор VWF, редактор текстур (`1x`-`12x`), дизассемблеры, патчи IPS/BPS/UPS и Hex/Archive Diff
+- 9 тем, 13 акцентов, 11 встроенных офлайн-шрифтов (`Century Gothic` по умолчанию), 16 языков (включая RTL), системный трей и тихие автообновления
+
+Запустите `Setup.exe` для установки в `C:\Program Files\STORM TRANSLATE GAMES AGENT` или распакуйте `Portable.zip` и запустите `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>Українська</summary>
+
+<div>
+
+**Універсальний комбайн на Rust для аудиту локалізацій Q16 Absolute, розбору ігор, CAT-перекладу та реверс-інжинірингу**
+
+- Повний аудит за стандартом STORM Q16 Absolute (3 400 правил, 150 блоків, 47 гейтів, оцінка 43D, 222 перевірки)
+- Безпечний парсер `.rpa` на чистому Rust (без `pickle.loads`), шифрування Windows DPAPI і сувора санітизація архівів
+- CAT-центр (TMX/TBX/PO/XLIFF), симулятор VWF, редактор текстур (`1x`-`12x`), дизасемблери, патчі IPS/BPS/UPS і Diff
+- 9 тем, 13 акцентів, 11 офлайн-шрифтів, 16 мов (з RTL), трей і тихі автооновлення
+
+Запустіть `Setup.exe` або розпакуйте `Portable.zip` та запустіть `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>اردو</summary>
+
+<div>
+
+**Q16 Absolute لوکلائزیشن QA، گیم تجزیہ، CAT ترجمہ اور ریورس انجینئرنگ کے لیے مکمل Rust ایپ**
+
+- STORM Q16 Absolute کا مکمل آڈٹ (3 400 اصول، 150 بلاکس، 47 گیٹس، 43D اسکور، 222 چیکس)
+- محفوظ Rust `.rpa` پارسر (`pickle.loads` کے بغیر)، Windows DPAPI خفیہ کاری اور سخت فائل نام صفائی
+- CAT سینٹر (TMX/TBX/PO/XLIFF)، VWF سمیلیٹر، ٹیکسچر ایڈیٹر (`1x`-`12x`)، ڈس اسمبلرز، IPS/BPS/UPS پیچز اور Diff
+- 9 تھیمز، 13 رنگ، 11 آف لائن فونٹس، 16 زبانیں (RTL سمیت)، سسٹم ٹرے اور خاموش آٹو اپ ڈیٹس
+
+انسٹالیشن کے لیے `Setup.exe` چلائیں یا `Portable.zip` کھول کر `STORM TRANSLATE GAMES AGENT.exe` شروع کریں۔
+
+</div>
+
+</details>
+
+<details>
+<summary>العربية</summary>
+
+<div>
+
+**أداة Rust متكاملة لتدقيق التعريب بمعيار Q16 Absolute وتحليل الألعاب وترجمة CAT والهندسة العكسية**
+
+- فحص شامل وفق معيار STORM Q16 Absolute (3 400 قاعدة، 150 كتلة، 47 بوابة، تقييم 43D، 222 فحصاً)
+- محلل `.rpa` آمن بلغة Rust الخالصة (بدون `pickle.loads`) وتشفير Windows DPAPI وتطهير صارم لأسماء الملفات
+- مركز CAT (TMX/TBX/PO/XLIFF) ومحاكاة VWF ومحرر قوام (`1x`-`12x`) ومفككات ورقع IPS/BPS/UPS وDiff
+- 9 سمات و13 لوناً و11 خطاً محلياً و16 لغة (بما في ذلك RTL) وشريط نظام وتحديثات صامتة
+
+شغّل `Setup.exe` للتثبيت أو فك ضغط `Portable.zip` لتشغيل `STORM TRANSLATE GAMES AGENT.exe`.
+
+</div>
+
+</details>
+
+<details>
+<summary>हिन्दी</summary>
+
+<div>
+
+**Q16 Absolute लोकलाइज़ेशन QA, गेम विश्लेषण, CAT अनुवाद और रिवर्स इंजीनियरिंग के लिए संपूर्ण Rust सुइट**
+
+- STORM Q16 Absolute पूर्ण ऑडिट (3 400 नियम, 150 ब्लॉक, 47 गेट, 43D स्कोर, 222 जांच)
+- सुरक्षित शुद्ध-Rust `.rpa` पार्सर (`pickle.loads` के बिना), Windows DPAPI एन्क्रिप्शन और सख्त आर्काइव सैनिटाइज़ेशन
+- CAT केंद्र (TMX/TBX/PO/XLIFF), VWF सिम्युलेटर, टेक्सचर एडिटर (`1x`-`12x`), डिसअसेंबलर, IPS/BPS/UPS पैच और Diff
+- 9 थीम, 13 एक्सेंट, 11 ऑफ़लाइन फ़ॉन्ट, 16 भाषाएं (RTL सहित), सिस्टम ट्रे और शांत ऑटो-अपडेट
+
+`Setup.exe` चलाएं या `Portable.zip` एक्सट्रैक्ट करके `STORM TRANSLATE GAMES AGENT.exe` शुरू करें।
+
+</div>
+
+</details>
+
+<details>
+<summary>বাংলা</summary>
+
+<div>
+
+**Q16 Absolute লোকালাইজেশন QA, গেম বিশ্লেষণ, CAT অনুবাদ ও রিভার্স ইঞ্জিনিয়ারিংয়ের Rust স্যুট**
+
+- সম্পূর্ণ STORM Q16 Absolute অডিট (3 400 নিয়ম, 150 ব্লক, 47 গেট, 43D স্কোর, 222 পরীক্ষা)
+- নিরাপদ খাঁটি-Rust `.rpa` পার্সার (`pickle.loads` ছাড়া), Windows DPAPI এনক্রিপশন ও কঠোর আর্কাইভ স্যানিটাইজেশন
+- CAT কেন্দ্র (TMX/TBX/PO/XLIFF), VWF সিমুলেটর, টেক্সচার এডিটর (`1x`-`12x`), ডিসঅ্যাসেম্বলার, IPS/BPS/UPS প্যাচ ও Diff
+- 9 থিম, 13 অ্যাকসেন্ট, 11 অফলাইন ফন্ট, 16 ভাষা (RTL সহ), সিস্টেম ট্রে ও নীরব অটো-আপডেট
+
+`Setup.exe` চালান অথবা `Portable.zip` এক্সট্র্যাক্ট করে `STORM TRANSLATE GAMES AGENT.exe` চালু করুন।
+
+</div>
+
+</details>
+
+<details>
+<summary>日本語</summary>
+
+<div>
+
+**Q16 Absolute ローカライズQA・ゲーム解析・CAT翻訳・リバースエンジニアリング用Rust統合ツール**
+
+- STORM Q16 Absolute 完全監査 (3 400ルール、150ブロック、47ゲート、43D評価、222チェック)
+- 安全な純Rust製 `.rpa` パーサー (`pickle.loads` 不使用)、Windows DPAPI暗号化、厳格なアーカイブパス検証
+- CATセンター (TMX/TBX/PO/XLIFF)、VWFシミュレーター、テクスチャエディタ (`1x`-`12x`)、逆アセンブラ、IPS/BPS/UPSパッチ、Diff
+- 9テーマ、13アクセント、11オフラインフォント、16言語 (RTL対応)、システムトレイ、サイレント自動更新
+
+`Setup.exe` を実行するか、`Portable.zip` を展開して `STORM TRANSLATE GAMES AGENT.exe` を起動してください。
+
+</div>
+
+</details>
+
+<details>
+<summary>简体中文</summary>
+
+<div>
+
+**基于 Rust 的 Q16 Absolute 本地化 QA、游戏解包、CAT 翻译与逆向工程一体化桌面工具**
+
+- 完整支持 STORM Q16 Absolute 审计（3 400 条规则、150 个模块、47 道门禁、43D 评分、222 项检查）
+- 安全纯 Rust `.rpa` 解析器（移除 `pickle.loads`）、Windows DPAPI 密钥加密与严格归档路径净化
+- CAT 工作台（TMX/TBX/PO/XLIFF）、VWF 对话模拟器、贴图编辑器（`1x`-`12x`）、反汇编器、IPS/BPS/UPS 补丁与 Diff
+- 9 款主题、13 种强调色、11 款离线字体、16 种语言（含 RTL）、系统托盘与静默自动更新
+
+运行 `Setup.exe` 进行安装，或解压 `Portable.zip` 后启动 `STORM TRANSLATE GAMES AGENT.exe`。
+
+</div>
+
+</details>

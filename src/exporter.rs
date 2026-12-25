@@ -51,7 +51,7 @@ pub fn build_fix_prompt_markdown(
         md.push_str(&format!("- **SHA-256**: `{}`\n", sha));
     }
     md.push_str(&format!(
-        "- **Уровень качества**: `{}` (цель: `{}`) | **Оценка 30D**: `{:.0}/100`\n",
+        "- **Уровень качества**: `{}` (цель: `{}`) | **Оценка 43D**: `{:.0}/100`\n",
         session.achieved_level, session.target_level, session.overall_score
     ));
     md.push_str(&format!(
@@ -185,10 +185,16 @@ pub fn build_fix_prompt_markdown(
 
     md.push_str("\n## План исправления и верификации\n\n");
     md.push_str("1. Изучите все указанные выше размеченные скриншоты и оригиналы.\n");
-    md.push_str("2. Исправьте первопричины каждого пункта с соблюдением всех правил STORM (`#1-#3052`, палитры 1G, выравнивание <= 1px, без сокращений, только дефис `-`).\n");
-    md.push_str("3. Для каждого исправленного дефекта добавьте регрессионный тест или запись в `qa/regression_cases.json`.\n");
     md.push_str(&format!(
-        "4. Перепрогоните проверку в тихом фоне:\n```powershell\n$env:PYTHONUTF8=1; python \"F:\\STORM STANDARTS\\STORM LOCALIZATIONS\\05_tools\\storm_dual_quality_gate.py\" --game \"{}\" --level {} --all-files --scorecard --silent-bg\n```\n",
+        "2. Исправьте первопричины каждого пункта с соблюдением всех правил STORM (`#1-#{}`, палитры 1G, выравнивание <= 1px, без сокращений, только дефис `-`).\n",
+        crate::models::CURRENT_RULES_VERSION
+    ));
+    md.push_str("3. Для каждого исправленного дефекта добавьте регрессионный тест или запись в `qa/regression_cases.json`.\n");
+    let tools_dir_clean = crate::models::detect_default_tools_dir();
+    let gate_py = format!(r"{}\storm_dual_quality_gate.py", tools_dir_clean.trim_end_matches('\\'));
+    md.push_str(&format!(
+        "4. Перепрогоните проверку в тихом фоне:\n```powershell\n$env:PYTHONUTF8=1; python \"{}\" --game \"{}\" --level {} --all-files --scorecard --silent-bg\n```\n",
+        gate_py,
         strip_unc_prefix(&session.game_dir),
         session.target_level
     ));
@@ -360,20 +366,28 @@ pub fn build_dib_bytes(png_path: &Path) -> Result<Vec<u8>, String> {
 
 #[cfg(target_os = "windows")]
 unsafe fn set_clip_format(format: u32, data: &[u8]) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::SetClipboardData;
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    if data.is_empty() {
+        return Ok(());
+    }
     let hmem = GlobalAlloc(GMEM_MOVEABLE, data.len());
     if hmem.is_null() {
         return Err("GlobalAlloc failed".to_string());
     }
     let locked = GlobalLock(hmem) as *mut u8;
     if locked.is_null() {
+        GlobalFree(hmem);
         return Err("GlobalLock failed".to_string());
     }
     std::ptr::copy_nonoverlapping(data.as_ptr(), locked, data.len());
     GlobalUnlock(hmem);
     let res = SetClipboardData(format, hmem);
     if res.is_null() {
+        GlobalFree(hmem);
         return Err(format!("SetClipboardData({format}) failed"));
     }
     Ok(())
@@ -386,7 +400,10 @@ fn with_clipboard<F: FnOnce() -> Result<(), String>>(f: F) -> Result<(), String>
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             return Err("Не удалось открыть буфер обмена Windows".to_string());
         }
-        EmptyClipboard();
+        if EmptyClipboard() == 0 {
+            CloseClipboard();
+            return Err("Не удалось очистить буфер обмена Windows".to_string());
+        }
         let res = f();
         CloseClipboard();
         res
@@ -632,27 +649,23 @@ pub fn dispatch_to_antigravity(
         return Err("agy.exe не найден. Пакет сохранен и скопирован в буфер обмена, папка открыта.".to_string());
     }
     let short_prompt = format!(
-        "Прочитай файл {} и просмотри все размеченные скриншоты в {}\\screenshots. Исправь все найденные ошибки локализации по правилам STORM (#1-#3052) и перепрогони storm_dual_quality_gate.py.",
-        packet.prompt_md_path, packet.packet_dir
+        "Прочитай файл {} и просмотри все размеченные скриншоты в {}\\screenshots. Исправь все найденные ошибки локализации по правилам STORM (#1-#{}) и перепрогони storm_dual_quality_gate.py.",
+        packet.prompt_md_path,
+        packet.packet_dir,
+        crate::models::CURRENT_RULES_VERSION
     );
     let clean_dir = strip_unc_prefix(game_dir);
+    if !Path::new(&clean_dir).is_dir() {
+        return Err(format!("Каталог проекта не найден: {clean_dir}"));
+    }
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.args([
-            "/c",
-            "start",
-            "STORM FIX AGENT",
-            "/D",
-            &clean_dir,
-            agy_exe,
-            "--add-dir",
-            &clean_dir,
-            "-i",
-            &short_prompt,
-        ]);
+        let mut cmd = std::process::Command::new(agy_exe);
+        cmd.current_dir(&clean_dir)
+            .args(["--add-dir", &clean_dir, "-i", &short_prompt]);
+        crate::qa_runner::configure_silent_std_command(&mut cmd);
         let _ = cmd.spawn().map_err(|e| format!("Не удалось запустить agy: {e}"))?;
-        Ok(format!("Запущена сессия Antigravity в {clean_dir}"))
+        Ok(format!("Запущена фоновая сессия Antigravity в {clean_dir}"))
     }
     #[cfg(not(target_os = "windows"))]
     {

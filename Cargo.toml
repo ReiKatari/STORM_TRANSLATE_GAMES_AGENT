@@ -1,6 +1,6 @@
 [package]
 name = "storm_translate_games_agent"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2021"
 description = "STORM TRANSLATE GAMES AGENT - Game localization QA and visual defect inspector"
 
@@ -48,6 +48,8 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_UI_HiDpi",
     "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
 ]
 
 [build-dependencies]

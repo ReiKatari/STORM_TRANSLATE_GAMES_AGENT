@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>..\assets\AppIcon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>STORM_TRANSLATE_GAMES_AGENT_2.6.0_Setup</AssemblyName>
+    <AssemblyTitle>STORM TRANSLATE GAMES AGENT</AssemblyTitle>
+    <Title>STORM TRANSLATE GAMES AGENT</Title>
+    <RootNamespace>StormTranslateGamesAgent.Installer</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>2.6.0</Version>
+    <AssemblyVersion>2.6.0.0</AssemblyVersion>
+    <FileVersion>2.6.0.0</FileVersion>
+    <Product>STORM TRANSLATE GAMES AGENT</Product>
+    <Company>STORM TEAM</Company>
+    <Copyright>Copyright (c) 2026 STORM TEAM. All rights reserved.</Copyright>
+    <Description>STORM TRANSLATE GAMES AGENT</Description>
+    <NoWarn>$(NoWarn);WFO1000;SYSLIB0057</NoWarn>
+    <StormCertFile Condition="'$(STORM_CERT_FILE)' != ''">$(STORM_CERT_FILE)</StormCertFile>
+    <StormCertFile Condition="'$(StormCertFile)' == '' and Exists('F:\STORM ALL PROJECTS\.storm-secrets\STORM_SERTIFICATE.cer')">F:\STORM ALL PROJECTS\.storm-secrets\STORM_SERTIFICATE.cer</StormCertFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Payload.zip" Condition="Exists('Payload.zip')" />
+    <EmbeddedResource Include="..\assets\fonts\ttf\*.ttf" />
+    <EmbeddedResource Include="..\assets\AppIcon.ico" Link="app.ico" Condition="Exists('..\assets\AppIcon.ico')" />
+    <EmbeddedResource Include="..\assets\icon.png" Link="app_icon.png" Condition="Exists('..\assets\icon.png')" />
+    <EmbeddedResource Include="$(StormCertFile)" Link="STORM_SERTIFICATE.cer" Condition="'$(StormCertFile)' != '' and Exists('$(StormCertFile)')" />
+  </ItemGroup>
+
+</Project>

@@ -107,72 +107,22 @@ fn to_wide(s: &str) -> Vec<u16> {
 // Strict STORM standard: clean text only, ZERO icons or emoji in tray menu.
 fn menu_labels(lang: &str) -> (&'static str, &'static str, &'static str, &'static str) {
     match lang {
-        "ru" => (
-            "Развернуть STORM TRANSLATE GAMES AGENT",
-            "Выбрать игру / ROM...",
-            "Повторить проверку",
-            "Выход",
-        ),
-        "de" => (
-            "STORM TRANSLATE GAMES AGENT öffnen",
-            "Spiel / ROM wählen...",
-            "Prüfung wiederholen",
-            "Beenden",
-        ),
-        "fr" => (
-            "Ouvrir STORM TRANSLATE GAMES AGENT",
-            "Choisir un jeu / ROM...",
-            "Relancer l'audit",
-            "Quitter",
-        ),
-        "es" => (
-            "Abrir STORM TRANSLATE GAMES AGENT",
-            "Elegir juego / ROM...",
-            "Repetir auditoría",
-            "Salir",
-        ),
-        "it" => (
-            "Apri STORM TRANSLATE GAMES AGENT",
-            "Scegli gioco / ROM...",
-            "Ripeti verifica",
-            "Esci",
-        ),
-        "pt" => (
-            "Abrir STORM TRANSLATE GAMES AGENT",
-            "Escolher jogo / ROM...",
-            "Repetir auditoria",
-            "Sair",
-        ),
-        "zh" => (
-            "打开 STORM TRANSLATE GAMES AGENT",
-            "选择游戏 / ROM...",
-            "重新检测",
-            "退出",
-        ),
-        "ja" => (
-            "STORM TRANSLATE GAMES AGENT を開く",
-            "ゲーム / ROM を選択...",
-            "再チェック",
-            "終了",
-        ),
-        "ko" => (
-            "STORM TRANSLATE GAMES AGENT 열기",
-            "게임 / ROM 선택...",
-            "다시 검사",
-            "종료",
-        ),
-        "hi" => (
-            "STORM TRANSLATE GAMES AGENT खोलें",
-            "गेम / ROM चुनें...",
-            "जांच दोहराएं",
-            "बाहर निकलें",
-        ),
-        _ => (
-            "Open STORM TRANSLATE GAMES AGENT",
-            "Select Game / ROM...",
-            "Re-run Audit",
-            "Exit",
-        ),
+        "de" => ("STORM TRANSLATE GAMES AGENT öffnen", "Spiel / ROM wählen...", "Prüfung wiederholen", "Beenden"),
+        "es" => ("Abrir STORM TRANSLATE GAMES AGENT", "Elegir juego / ROM...", "Repetir auditoría", "Salir"),
+        "fr" => ("Ouvrir STORM TRANSLATE GAMES AGENT", "Choisir un jeu / ROM...", "Relancer l'audit", "Quitter"),
+        "it" => ("Apri STORM TRANSLATE GAMES AGENT", "Scegli gioco / ROM...", "Ripeti verifica", "Esci"),
+        "pt-BR" | "pt" => ("Abrir STORM TRANSLATE GAMES AGENT", "Escolher jogo / ROM...", "Repetir auditoria", "Sair"),
+        "vi" => ("Mở STORM TRANSLATE GAMES AGENT", "Chọn game / ROM...", "Kiểm tra lại", "Thoát"),
+        "be" => ("Адкрыць STORM TRANSLATE GAMES AGENT", "Выбраць гульню / ROM...", "Паўтарыць праверку", "Выхад"),
+        "ru" => ("Развернуть STORM TRANSLATE GAMES AGENT", "Выбрать игру / ROM...", "Повторить проверку", "Выход"),
+        "uk" => ("Відкрити STORM TRANSLATE GAMES AGENT", "Вибрати гру / ROM...", "Повторити перевірку", "Вихід"),
+        "ur" => ("STORM TRANSLATE GAMES AGENT کھولیں", "گیم / ROM منتخب کریں...", "دوبارہ جانچ کریں", "باہر نکلیں"),
+        "ar" => ("فتح STORM TRANSLATE GAMES AGENT", "اختر لعبة / ROM...", "إعادة الفحص", "خروج"),
+        "hi" => ("STORM TRANSLATE GAMES AGENT खोलें", "गेम / ROM चुनें...", "जांच दोहराएं", "बाहर निकलें"),
+        "bn" => ("STORM TRANSLATE GAMES AGENT খুলুন", "গেম / ROM নির্বাচন...", "পুনরায় পরীক্ষা", "প্রস্থান"),
+        "ja" => ("STORM TRANSLATE GAMES AGENT を開く", "ゲーム / ROM を選択...", "再チェック", "終了"),
+        "zh" => ("打开 STORM TRANSLATE GAMES AGENT", "选择游戏 / ROM...", "重新检测", "退出"),
+        _ => ("Open STORM TRANSLATE GAMES AGENT", "Select Game / ROM...", "Re-run Audit", "Exit"),
     }
 }
 

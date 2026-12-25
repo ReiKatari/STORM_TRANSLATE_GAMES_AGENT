@@ -3,6 +3,7 @@
 mod beyond_rules;
 mod cat_engine;
 mod deconstructor;
+mod embedded_fonts;
 mod emulator_bridge;
 mod exporter;
 mod models;
@@ -16,6 +17,7 @@ mod target_resolver;
 mod taskbar;
 mod translator;
 mod tray;
+mod updater;
 mod visual_annotator;
 
 use std::collections::HashMap;
@@ -55,9 +57,11 @@ use wry::{DragDropEvent, WebContext, WebViewBuilder};
 use crate::models::{
     clean_windows_path, sanitize_no_emdash, AppSettings, AppStatePayload, AuditIssue,
     AuditSession, BBoxPx, GateMetaView, HistoryEntry, IssueOrigin, IssueSeverity, LevelMetaView,
-    LibraryGameItem, RuleStats, ScreenshotRecord, SubtitleCue, UserEvent, ALL_DIMENSIONS,
-    ALL_GATES, ALL_LEVELS, APP_NAME, CURRENT_RULES_VERSION, SHORT_BRAND,
+    LibraryGameItem, RuleStats, ScreenshotRecord, SubtitleCue, UpdateInfo, UserEvent,
+    ALL_DIMENSIONS, ALL_GATES, ALL_LEVELS, APP_NAME, CURRENT_RULES_VERSION, SHORT_BRAND,
 };
+
+const API_KEY_SENTINEL: &str = "__DPAPI_STORED__";
 use crate::studio_project::StudioRuntime;
 
 const ICON_PNG_BYTES: &[u8] = include_bytes!("../assets/icon_128.png");
@@ -82,6 +86,7 @@ struct BackendState {
     cancel_flag: Option<Arc<AtomicBool>>,
     translate_cancel: Option<Arc<AtomicBool>>,
     batch_dossiers: Vec<crate::models::BatchEntry>,
+    update_info: Option<UpdateInfo>,
 }
 
 #[derive(Clone)]
@@ -224,7 +229,7 @@ fn run_cli_self_test() -> i32 {
     let cs = tmp.join("cs.png");
     img.save(&src).expect("save src");
     visual_annotator::render_annotated_screenshot(&src, &ann, &[&cv_hits[0]]).expect("render annotated");
-    visual_annotator::render_contact_sheet("SELF TEST", "Q10", 100.0, &[(ann.clone(), "s.png".to_string(), 1)], &cs)
+    visual_annotator::render_contact_sheet("SELF TEST", "Q16", 100.0, &[(ann.clone(), "s.png".to_string(), 1)], &cs)
         .expect("render contact sheet");
     assert!(ann.is_file() && cs.is_file());
     println!("ANNOTATOR: PASS");
@@ -265,7 +270,7 @@ fn run_cli_dossier(args: &[String]) -> i32 {
         return 0;
     }
     let entry = deconstructor::probe_fast_game_dossier(&p);
-    let d = entry.dossier.as_ref().unwrap();
+    let Some(d) = entry.dossier.as_ref() else { eprintln!("Dossier unavailable"); return 1; };
     println!(
         "DOSSIER: TITLE={} CAT={} PLAT={} CPU={} END={} ENG={} FMT={} COMP={:?} PACK={:?} ENC={:?} SIZE={} CONT={}",
         d.title, d.category, d.platform, d.cpu, d.endianness, d.engine, d.format_or_mapper,
@@ -549,7 +554,7 @@ async fn execute_audit_pipeline(
     // 2. Official STORM Dual Quality Gate (for project dirs with qa/ or GLOSSARY)
     if !target.is_standalone_file && (target.has_qa || target.has_glossary) && !cancel.load(Ordering::Relaxed) {
         session.progress_pct = 24;
-        session.progress_stage = format!("Проверка по всем правилам STORM (28 гейтов, уровень {})...", settings.target_level);
+        session.progress_stage = format!("Проверка по всем правилам STORM ({} гейтов, уровень {})...", ALL_GATES.len(), settings.target_level);
         on_progress(&session, None);
 
         let mut gate_logs = Vec::new();
@@ -784,7 +789,7 @@ async fn execute_audit_pipeline(
 
 fn run_cli_audit(args: &[String]) -> i32 {
     let mut target_arg: Option<String> = None;
-    let mut level_arg = "Q10".to_string();
+    let mut level_arg = "Q16".to_string();
     let mut json_out: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
@@ -796,7 +801,7 @@ fn run_cli_audit(args: &[String]) -> i32 {
         }
     }
     let Some(t) = target_arg else {
-        eprintln!("Usage: --cli-audit <path> [--level Q1..Q10] [--json-out <file>]");
+        eprintln!("Usage: --cli-audit <path> [--level Q1..Q16] [--json-out <file>]");
         return 2;
     };
     let mut settings = AppSettings::default();
@@ -825,12 +830,21 @@ fn run_cli_audit(args: &[String]) -> i32 {
 }
 
 impl AppController {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, BackendState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn build_payload(&self) -> AppStatePayload {
-        let st = self.state.lock().unwrap();
+        let st = self.lock_state();
+        let has_api_key = !st.settings.translator_api_key.is_empty();
+        let mut ui_settings = st.settings.clone();
+        if has_api_key {
+            ui_settings.translator_api_key = API_KEY_SENTINEL.to_string();
+        }
         AppStatePayload {
             version: env!("CARGO_PKG_VERSION").to_string(),
             short_brand: SHORT_BRAND.to_string(),
-            settings: st.settings.clone(),
+            settings: ui_settings,
             app_icon_url: st.app_icon_url.clone(),
             rules_stats: st.rules_stats.clone(),
             active_session: st.active_session.clone(),
@@ -849,6 +863,10 @@ impl AppController {
                 label: (*lbl).to_string(),
             }).collect(),
             batch_dossiers: st.batch_dossiers.clone(),
+            os_language: storage::detect_os_language(),
+            is_portable: storage::is_portable_mode(),
+            has_api_key,
+            update_info: st.update_info.clone(),
         }
     }
 
@@ -863,7 +881,7 @@ impl AppController {
 
     fn clear_active_everything(&self) {
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             if let Some(prev) = st.cancel_flag.take() {
                 prev.store(true, Ordering::Relaxed);
             }
@@ -877,7 +895,7 @@ impl AppController {
         if let Ok(mut map) = self.media.lock() {
             map.clear();
         }
-        let _ = self.proxy.send_event(UserEvent::TaskbarTooltip(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))));
+        let _ = self.proxy.send_event(UserEvent::TaskbarTooltip(APP_NAME.to_string()));
         self.push_state();
     }
 
@@ -923,7 +941,7 @@ impl AppController {
                 .await
                 .unwrap_or_default();
                 {
-                    let mut st = ctrl.state.lock().unwrap();
+                    let mut st = ctrl.lock_state();
                     st.batch_dossiers = batch;
                 }
                 ctrl.push_state();
@@ -933,14 +951,14 @@ impl AppController {
             return;
         }
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             st.batch_dossiers.clear();
         }
         self.start_studio_open(targets[0].clone(), None, None);
     }
 
     fn start_studio_open(&self, path: PathBuf, custom_tbl: Option<PathBuf>, encoding: Option<String>) {
-        let py = self.state.lock().unwrap().settings.python_exe.clone();
+        let py = self.lock_state().settings.python_exe.clone();
         let pid = studio_project::project_id_for_path(&path);
         let cache_dir = studio_project::project_storage_dir(&pid);
         self.send_toast("info", &format!("Разбор игры: {}...", path.file_name().unwrap_or_default().to_string_lossy()));
@@ -983,7 +1001,7 @@ impl AppController {
                     );
                     studio.status_text = summary.clone();
                     {
-                        let mut st = ctrl.state.lock().unwrap();
+                        let mut st = ctrl.lock_state();
                         st.settings.app_mode = "studio".to_string();
                         let _ = storage::save_settings(&st.settings);
                         st.studio = Some(studio);
@@ -1006,7 +1024,7 @@ impl AppController {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let settings = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             if let Some(prev) = st.cancel_flag.take() {
                 prev.store(true, Ordering::Relaxed);
             }
@@ -1041,7 +1059,7 @@ impl AppController {
             let tip = format!("{} - {} ({:.0}/100, ошибок: {})", final_session.game_title, final_session.achieved_level, final_session.overall_score, final_session.summary_error_count);
             let toast_msg = format!("Проверка завершена: {} | {:.0}/100 | ошибок: {}, скриншотов: {}", final_session.achieved_level, final_session.overall_score, final_session.summary_error_count, final_session.screenshots.len());
             {
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 if !final_session.batch_queue.is_empty() {
                     st.batch_dossiers = final_session.batch_queue.clone();
                 }
@@ -1059,7 +1077,7 @@ impl AppController {
 
     fn rerender_screenshot_annotation(&self, shot_id: &str) {
         let updated = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             let Some(ref mut session) = st.active_session else { return };
             let cache_dir = storage::session_cache_dir(&session.session_id);
             let linked: Vec<AuditIssue> = session.issues.iter().filter(|i| i.screenshot_id.as_deref() == Some(shot_id)).cloned().collect();
@@ -1087,7 +1105,7 @@ impl AppController {
 
     fn spawn_library_scan(&self) {
         let root = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             if st.library_scanning { return; }
             st.library_scanning = true;
             PathBuf::from(&st.settings.translate_root)
@@ -1097,7 +1115,7 @@ impl AppController {
         self.rt.spawn(async move {
             let items = tokio::task::spawn_blocking(move || target_resolver::scan_library(&root)).await.unwrap_or_default();
             {
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 st.library = items;
                 st.library_scanning = false;
             }
@@ -1140,11 +1158,152 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "window_drag" => { let _ = window.drag_window(); }
         "window_minimize" => { window.set_minimized(true); }
         "window_toggle_maximize" => { window.set_maximized(!window.is_maximized()); }
-        "window_hide_to_tray" => { let _ = ctrl.proxy.send_event(UserEvent::HideToTray); }
+        "window_hide_to_tray" => {
+            let hide = ctrl.lock_state().settings.close_to_tray;
+            if hide {
+                let _ = ctrl.proxy.send_event(UserEvent::HideToTray);
+            } else {
+                let _ = ctrl.proxy.send_event(UserEvent::EvalJs("window.__stormShowExitConfirm && window.__stormShowExitConfirm();".to_string()));
+            }
+        }
+        "window_exit_app" => { let _ = ctrl.proxy.send_event(UserEvent::ExitApp); }
+        "check_updates" => {
+            let manual = msg.payload.get("manual").and_then(|x| x.as_bool()).unwrap_or(true);
+            let _ = ctrl.proxy.send_event(UserEvent::CheckUpdates(manual));
+        }
+        "download_update" => {
+            let mirror = msg.payload.get("mirror").and_then(|x| x.as_str()).unwrap_or("storm").to_string();
+            let info_opt = ctrl.lock_state().update_info.clone();
+            if let Some(info) = info_opt {
+                let proxy = ctrl.proxy.clone();
+                ctrl.rt.spawn_blocking(move || {
+                    let res = updater::download_and_verify_installer(&info, &mirror, |got, total, pct| {
+                        let _ = proxy.send_event(UserEvent::UpdateProgress { downloaded: got, total, pct });
+                    });
+                    match res {
+                        Ok(path) => {
+                            let p_str = path.to_string_lossy().to_string();
+                            let js = format!(
+                                "window.__stormUpdateDownloaded && window.__stormUpdateDownloaded({});",
+                                serde_json::json!({ "ok": true, "path": p_str })
+                            );
+                            let _ = proxy.send_event(UserEvent::EvalJs(js));
+                        }
+                        Err(e) => {
+                            let js = format!(
+                                "window.__stormUpdateDownloaded && window.__stormUpdateDownloaded({});",
+                                serde_json::json!({ "ok": false, "error": e })
+                            );
+                            let _ = proxy.send_event(UserEvent::EvalJs(js));
+                        }
+                    }
+                });
+            }
+        }
+        "install_update" => {
+            if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) {
+                let path = PathBuf::from(p);
+                let ok_name = path.file_name().and_then(|n| n.to_str()).map(|s| s.to_ascii_lowercase().ends_with(".exe")).unwrap_or(false);
+                if path.is_file() && ok_name && updater::verify_authenticode(&path) {
+                    let _ = std::process::Command::new(&path).spawn();
+                    let _ = ctrl.proxy.send_event(UserEvent::ExitApp);
+                } else {
+                    ctrl.send_toast("error", "Проверка подписи установщика не пройдена");
+                }
+            }
+        }
+        "pick_settings_dir" => {
+            let field = msg.payload.get("field").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let val = clean_windows_path(&dir);
+                    {
+                        let mut st = ctrl_c.lock_state();
+                        match field.as_str() {
+                            "tools_dir" => st.settings.tools_dir = val,
+                            "translate_root" => st.settings.translate_root = val,
+                            _ => return,
+                        }
+                        let _ = storage::save_settings(&st.settings);
+                    }
+                    ctrl_c.push_state();
+                }
+            });
+        }
+        "pick_settings_file" => {
+            let field = msg.payload.get("field").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                    let val = clean_windows_path(&file);
+                    {
+                        let mut st = ctrl_c.lock_state();
+                        match field.as_str() {
+                            "python_exe" => st.settings.python_exe = val,
+                            "agy_exe" => st.settings.agy_exe = val,
+                            _ => return,
+                        }
+                        let _ = storage::save_settings(&st.settings);
+                    }
+                    ctrl_c.push_state();
+                }
+            });
+        }
+        "open_data_dir" => {
+            let _ = open::that(storage::app_data_dir());
+        }
+        "export_settings_backup" => {
+            let settings_snap = ctrl.lock_state().settings.clone();
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_file_name("storm_tga_settings_backup.json")
+                    .add_filter("JSON", &["json"])
+                    .save_file()
+                {
+                    let mut clean = settings_snap;
+                    clean.translator_api_key.clear();
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&clean) {
+                        if storage::write_atomic_bytes(&file, &bytes).is_ok() {
+                            ctrl_c.send_toast("success", "Резервная копия настроек сохранена (без API-ключа)");
+                        }
+                    }
+                }
+            });
+        }
+        "import_settings_backup" => {
+            let ctrl_c = ctrl.clone();
+            std::thread::spawn(move || {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+                {
+                    if let Ok(txt) = storage::read_text_bom_safe(&file) {
+                        if let Ok(mut ns) = serde_json::from_str::<AppSettings>(&txt) {
+                            ns.silent_bg = true;
+                            {
+                                let mut st = ctrl_c.lock_state();
+                                if ns.translator_api_key.is_empty() {
+                                    ns.translator_api_key = st.settings.translator_api_key.clone();
+                                }
+                                st.settings = ns;
+                                let _ = storage::save_settings(&st.settings);
+                            }
+                            let _ = ctrl_c.proxy.send_event(UserEvent::UpdateTrayTheme);
+                            ctrl_c.push_state();
+                            ctrl_c.send_toast("success", "Настройки восстановлены из резервной копии");
+                        } else {
+                            ctrl_c.send_toast("error", "Неверный формат файла резервной копии");
+                        }
+                    }
+                }
+            });
+        }
         "set_app_mode" => {
             let mode = msg.payload.get("mode").and_then(|x| x.as_str()).unwrap_or("qa");
             {
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 st.settings.app_mode = if mode == "studio" { "studio" } else { "qa" }.to_string();
                 let _ = storage::save_settings(&st.settings);
             }
@@ -1157,7 +1316,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "clear_history" => {
             let clear_active = msg.payload.get("clear_active").and_then(|x| x.as_bool()).unwrap_or(true);
             {
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 st.history.clear();
                 let _ = storage::save_history(&st.history);
                 if clear_active {
@@ -1168,7 +1327,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
             if clear_active {
                 if let Ok(mut map) = ctrl.media.lock() { map.clear(); }
-                let _ = ctrl.proxy.send_event(UserEvent::TaskbarTooltip(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))));
+                let _ = ctrl.proxy.send_event(UserEvent::TaskbarTooltip(APP_NAME.to_string()));
             }
             ctrl.push_state();
             ctrl.send_toast("info", "История и активная игра очищены");
@@ -1176,21 +1335,25 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "update_settings" => {
             if let Ok(mut ns) = serde_json::from_value::<AppSettings>(msg.payload) {
                 ns.silent_bg = true;
-                let top_changed;
+                let (top_changed, new_top);
                 {
-                    let mut st = ctrl.state.lock().unwrap();
+                    let mut st = ctrl.lock_state();
+                    if ns.translator_api_key == API_KEY_SENTINEL {
+                        ns.translator_api_key = st.settings.translator_api_key.clone();
+                    }
                     top_changed = st.settings.always_on_top != ns.always_on_top;
+                    new_top = ns.always_on_top;
                     st.settings = ns;
                     let _ = storage::save_settings(&st.settings);
                 }
-                if top_changed { window.set_always_on_top(ctrl.state.lock().unwrap().settings.always_on_top); }
+                if top_changed { window.set_always_on_top(new_top); }
                 let _ = ctrl.proxy.send_event(UserEvent::UpdateTrayTheme);
                 ctrl.push_state();
             }
         }
         "pick_game_folder" => {
             let ctrl_c = ctrl.clone();
-            let studio_mode = ctrl.state.lock().unwrap().settings.app_mode == "studio";
+            let studio_mode = ctrl.lock_state().settings.app_mode == "studio";
             std::thread::spawn(move || {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     if studio_mode { ctrl_c.start_studio_open_paths(vec![dir]); } else { ctrl_c.start_audit_paths(vec![dir]); }
@@ -1199,7 +1362,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "pick_game_file" => {
             let ctrl_c = ctrl.clone();
-            let studio_mode = ctrl.state.lock().unwrap().settings.app_mode == "studio";
+            let studio_mode = ctrl.lock_state().settings.app_mode == "studio";
             std::thread::spawn(move || {
                 if let Some(file) = rfd::FileDialog::new().pick_file() {
                     if studio_mode { ctrl_c.start_studio_open_paths(vec![file]); } else { ctrl_c.start_audit_paths(vec![file]); }
@@ -1239,7 +1402,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "copy_dossier_markdown" | "copy_dossier_json" => {
             let is_json = msg.cmd == "copy_dossier_json";
             let dos_opt = {
-                let st = ctrl.state.lock().unwrap();
+                let st = ctrl.lock_state();
                 st.studio.as_ref().and_then(|s| s.dossier.clone())
                     .or_else(|| st.active_session.as_ref().and_then(|s| s.dossier.clone()))
             };
@@ -1259,7 +1422,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "copy_batch_dossier_markdown" | "copy_batch_dossier_json" => {
             let is_json = msg.cmd == "copy_batch_dossier_json";
-            let items = ctrl.state.lock().unwrap().batch_dossiers.clone();
+            let items = ctrl.lock_state().batch_dossiers.clone();
             if items.is_empty() {
                 ctrl.send_toast("warn", "Пачка игр пуста");
             } else {
@@ -1276,14 +1439,14 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_reextract" => {
             let enc = msg.payload.get("encoding").and_then(|x| x.as_str()).unwrap_or("auto").to_string();
-            let src_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.persisted.custom_tbl_path.clone().map(PathBuf::from)));
+            let src_opt = ctrl.lock_state().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.persisted.custom_tbl_path.clone().map(PathBuf::from)));
             if let Some((src, tbl)) = src_opt {
                 ctrl.start_studio_open(src, if enc == "tbl" { tbl } else { None }, Some(enc));
             }
         }
         "studio_relative_search" => {
             let query = msg.payload.get("query").and_then(|x| x.as_str()).unwrap_or("AUTO").to_string();
-            let info_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.platform.clone()));
+            let info_opt = ctrl.lock_state().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.platform.clone()));
             if let Some((src, plat)) = info_opt {
                 let proxy = ctrl.proxy.clone();
                 ctrl.rt.spawn(async move {
@@ -1311,7 +1474,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "studio_apply_rel_tbl" => {
             let tbl_content = msg.payload.get("tbl_content").and_then(|x| x.as_str()).unwrap_or("");
             let label = msg.payload.get("label").and_then(|x| x.as_str()).unwrap_or("rel_search");
-            let info_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.project_dir.clone()));
+            let info_opt = ctrl.lock_state().studio.as_ref().map(|s| (PathBuf::from(&s.persisted.source_path), s.project_dir.clone()));
             if let Some((src, pdir)) = info_opt {
                 if !tbl_content.trim().is_empty() {
                     let safe: String = label.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
@@ -1327,7 +1490,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let len = msg.payload.get("len").and_then(|x| x.as_u64()).unwrap_or(256) as usize;
             let req_arch = msg.payload.get("arch").and_then(|x| x.as_str()).unwrap_or("auto").to_string();
             let req_enc = msg.payload.get("encoding").and_then(|x| x.as_str()).unwrap_or("ascii").to_string();
-            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| {
+            let ctx_opt = ctrl.lock_state().studio.as_ref().map(|s| {
                 (
                     PathBuf::from(&s.persisted.source_path),
                     s.platform.clone(),
@@ -1383,7 +1546,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_re_extract_vfile" => {
             let vpath = msg.payload.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let info_opt = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+            let info_opt = ctrl.lock_state().studio.as_ref().and_then(|s| {
                 let entry = s.re_report.as_ref()?.virtual_files.iter().find(|f| f.path == vpath)?.clone();
                 Some((PathBuf::from(&s.persisted.source_path), entry))
             });
@@ -1408,7 +1571,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_export_patch" => {
             let fmt = msg.payload.get("format").and_then(|x| x.as_str()).unwrap_or("bps").to_ascii_lowercase();
-            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| {
+            let ctx_opt = ctrl.lock_state().studio.as_ref().map(|s| {
                 (
                     s.title.clone(),
                     PathBuf::from(&s.persisted.source_path),
@@ -1453,7 +1616,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "studio_apply_patch_file" => {
-            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| {
+            let ctx_opt = ctrl.lock_state().studio.as_ref().map(|s| {
                 (PathBuf::from(&s.persisted.source_path), s.project_dir.clone(), s.title.clone())
             });
             let Some((orig_p, pdir, title)) = ctx_opt else {
@@ -1499,7 +1662,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             });
         }
         "studio_re_hex_diff" => {
-            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+            let ctx_opt = ctrl.lock_state().studio.as_ref().and_then(|s| {
                 let bp = s.persisted.last_build.as_ref()?.output_path.clone();
                 if bp.is_empty() { return None; }
                 Some((PathBuf::from(&s.persisted.source_path), PathBuf::from(bp)))
@@ -1549,7 +1712,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let min_pct = msg.payload.get("min_pct").and_then(|x| x.as_u64()).unwrap_or(100) as u8;
             let applied = {
                 let tm = cat_engine::TranslationMemory::load();
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 if let Some(ref mut studio) = st.studio {
                     let updates: Vec<(String, String)> = studio.texts.iter()
                         .filter(|t| t.translation.trim().is_empty())
@@ -1567,7 +1730,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             ctrl.send_toast("success", &format!("TM предперевод (>={min_pct}%): заполнено {applied} строк"));
         }
         "studio_tm_import_tmx" => {
-            let title = ctrl.state.lock().unwrap().studio.as_ref().map(|s| s.title.clone()).unwrap_or_else(|| "TMX".to_string());
+            let title = ctrl.lock_state().studio.as_ref().map(|s| s.title.clone()).unwrap_or_else(|| "TMX".to_string());
             let ctrl_c = ctrl.clone();
             std::thread::spawn(move || {
                 if let Some(fp) = rfd::FileDialog::new().add_filter("TMX", &["tmx", "xml"]).pick_file() {
@@ -1576,7 +1739,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                         let added = tm.import_tmx(&xml, &title);
                         let _ = tm.save();
                         let tot = tm.entries.len();
-                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap().studio {
+                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner()).studio {
                             s.tm_total_entries = tot;
                         }
                         ctrl_c.push_state();
@@ -1601,7 +1764,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let mut tm = cat_engine::TranslationMemory::load();
             tm.entries.clear();
             let _ = tm.save();
-            if let Some(ref mut s) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut s) = ctrl.lock_state().studio {
                 s.tm_total_entries = 0;
             }
             ctrl.push_state();
@@ -1609,7 +1772,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_glossary_upsert" => {
             if let Ok(term) = serde_json::from_value::<crate::models::GlossaryTerm>(msg.payload) {
-                if let Some(ref mut s) = ctrl.state.lock().unwrap().studio {
+                if let Some(ref mut s) = ctrl.lock_state().studio {
                     s.upsert_glossary_term(term);
                 }
                 ctrl.push_state();
@@ -1619,7 +1782,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "studio_glossary_delete" => {
             let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
             if !id.is_empty() {
-                if let Some(ref mut s) = ctrl.state.lock().unwrap().studio {
+                if let Some(ref mut s) = ctrl.lock_state().studio {
                     s.delete_glossary_term(id);
                 }
                 ctrl.push_state();
@@ -1637,7 +1800,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                             _ => cat_engine::import_glossary_json(&txt),
                         };
                         let cnt = terms.len();
-                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap().studio {
+                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner()).studio {
                             for t in terms { s.upsert_glossary_term(t); }
                         }
                         ctrl_c.push_state();
@@ -1648,7 +1811,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_glossary_export" => {
             let fmt = msg.payload.get("format").and_then(|x| x.as_str()).unwrap_or("tbx").to_ascii_lowercase();
-            let data_opt = ctrl.state.lock().unwrap().studio.as_ref().map(|s| (s.title.clone(), s.glossary.clone()));
+            let data_opt = ctrl.lock_state().studio.as_ref().map(|s| (s.title.clone(), s.glossary.clone()));
             if let Some((title, terms)) = data_opt {
                 let ctrl_c = ctrl.clone();
                 std::thread::spawn(move || {
@@ -1671,7 +1834,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let state_s = msg.payload.get("state").and_then(|x| x.as_str()).unwrap_or("");
             let mut tm_record_opt = None;
             {
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 let sl = st.settings.translator_source_lang.clone();
                 let tl = st.settings.translator_target_lang.clone();
                 if let Some(ref mut studio) = st.studio {
@@ -1689,7 +1852,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 let mut tm = cat_engine::TranslationMemory::load();
                 tm.record(&src, &tgt, &sl, &tl, &title, &ctx);
                 let _ = tm.save();
-                if let Some(ref mut s) = ctrl.state.lock().unwrap().studio {
+                if let Some(ref mut s) = ctrl.lock_state().studio {
                     s.tm_total_entries = tm.entries.len();
                 }
             }
@@ -1702,7 +1865,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let case_s = msg.payload.get("case_sensitive").and_then(|x| x.as_bool()).unwrap_or(false);
             let whole = msg.payload.get("whole_word").and_then(|x| x.as_bool()).unwrap_or(false);
             let scope = msg.payload.get("scope").and_then(|x| x.as_str()).unwrap_or("both");
-            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.batch_replace_advanced(find, repl, use_re, case_s, whole, scope));
+            let res = ctrl.lock_state().studio.as_mut().map(|s| s.batch_replace_advanced(find, repl, use_re, case_s, whole, scope));
             match res {
                 Some(Ok(n)) => { ctrl.push_state(); ctrl.send_toast("info", &format!("Заменено строк: {n}")); }
                 Some(Err(e)) => ctrl.send_toast("error", &e),
@@ -1715,7 +1878,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let case_s = msg.payload.get("case_sensitive").and_then(|x| x.as_bool()).unwrap_or(false);
             let whole = msg.payload.get("whole_word").and_then(|x| x.as_bool()).unwrap_or(false);
             let scope = msg.payload.get("scope").and_then(|x| x.as_str()).unwrap_or("both");
-            let payload = match ctrl.state.lock().unwrap().studio.as_ref().map(|s| s.preview_replace_count(find, use_re, case_s, whole, scope)) {
+            let payload = match ctrl.lock_state().studio.as_ref().map(|s| s.preview_replace_count(find, use_re, case_s, whole, scope)) {
                 Some(Ok(n)) => json!({ "ok": true, "count": n }),
                 Some(Err(e)) => json!({ "ok": false, "error": e }),
                 None => json!({ "ok": true, "count": 0 }),
@@ -1724,7 +1887,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_pseudo_localize" => {
             let scope = msg.payload.get("scope").and_then(|x| x.as_str()).unwrap_or("untranslated");
-            let n = ctrl.state.lock().unwrap().studio.as_mut().map(|s| {
+            let n = ctrl.lock_state().studio.as_mut().map(|s| {
                 let ids: Vec<String> = match scope {
                     "all" => Vec::new(),
                     _ => s.texts.iter().filter(|t| t.translation.trim().is_empty()).map(|t| t.id.clone()).collect(),
@@ -1737,7 +1900,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "studio_translate_subtitles" => {
             let mid = msg.payload.get("media_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let ctx = {
-                let st = ctrl.state.lock().unwrap();
+                let st = ctrl.lock_state();
                 st.studio.as_ref().and_then(|s| {
                     let m = s.media.iter().find(|x| x.id == mid)?;
                     let g: Vec<(String, String)> = s.glossary.iter().map(|t| (t.source.clone(), if t.do_not_translate { t.source.clone() } else { t.target.clone() })).collect();
@@ -1755,7 +1918,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 }).await;
                 if let Ok((new_cues, app, eng, err)) = res {
                     if app > 0 {
-                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap().studio {
+                        if let Some(ref mut s) = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner()).studio {
                             s.set_subtitles(&mid, new_cues);
                         }
                         ctrl_c.push_state();
@@ -1767,7 +1930,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             });
         }
         "studio_export_romhack_spec" => {
-            let ctx_opt = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+            let ctx_opt = ctrl.lock_state().studio.as_ref().and_then(|s| {
                 let rep = s.re_report.as_ref()?;
                 let val = re_workbench::build_romhack_engineering_json(&s.title, rep);
                 Some((s.title.clone(), val))
@@ -1794,7 +1957,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let ctrl_c = ctrl.clone();
             std::thread::spawn(move || {
                 if let Some(tbl) = rfd::FileDialog::new().add_filter("Table / Charmap", &["tbl", "json"]).pick_file() {
-                    let src_opt = ctrl_c.state.lock().unwrap().studio.as_ref().map(|s| PathBuf::from(&s.persisted.source_path));
+                    let src_opt = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner()).studio.as_ref().map(|s| PathBuf::from(&s.persisted.source_path));
                     if let Some(src) = src_opt {
                         ctrl_c.start_studio_open(src, Some(tbl), Some("tbl".to_string()));
                     }
@@ -1805,7 +1968,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let val = msg.payload.get("value").and_then(|x| x.as_str()).unwrap_or("").to_string();
             if !id.is_empty() {
-                if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                if let Some(ref mut studio) = ctrl.lock_state().studio {
                     studio.edit_text(id, val);
                 }
                 ctrl.push_state();
@@ -1825,9 +1988,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let val = msg.payload.get("value").and_then(|x| x.as_str()).unwrap_or("").to_string();
             if !ids.is_empty() {
                 let n = ctrl
-                    .state
-                    .lock()
-                    .unwrap()
+                    .lock_state()
                     .studio
                     .as_mut()
                     .map(|s| s.edit_text_batch(&ids, val))
@@ -1841,17 +2002,17 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "studio_batch_replace" => {
             let find = msg.payload.get("find").and_then(|x| x.as_str()).unwrap_or("");
             let repl = msg.payload.get("replace").and_then(|x| x.as_str()).unwrap_or("");
-            let n = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.batch_replace(find, repl)).unwrap_or(0);
+            let n = ctrl.lock_state().studio.as_mut().map(|s| s.batch_replace(find, repl)).unwrap_or(0);
             ctrl.push_state();
             ctrl.send_toast("info", &format!("Заменено строк: {n}"));
         }
         "studio_sanitize_texts" => {
-            let n = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.sanitize_all_texts()).unwrap_or(0);
+            let n = ctrl.lock_state().studio.as_mut().map(|s| s.sanitize_all_texts()).unwrap_or(0);
             ctrl.push_state();
             ctrl.send_toast("success", &format!("Авто-типографика исправила строк: {n}"));
         }
         "studio_translate_cancel" => {
-            if let Some(flag) = ctrl.state.lock().unwrap().translate_cancel.take() {
+            if let Some(flag) = ctrl.lock_state().translate_cancel.take() {
                 flag.store(true, Ordering::Relaxed);
             }
             let _ = ctrl.proxy.send_event(UserEvent::EvalJs("window.__stormTranslateProgress && window.__stormTranslateProgress({running:false,done:0,total:0,engine:''});".to_string()));
@@ -1867,7 +2028,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let src_ov = msg.payload.get("source_lang").and_then(|x| x.as_str()).map(|s| s.to_string());
             let tgt_ov = msg.payload.get("target_lang").and_then(|x| x.as_str()).map(|s| s.to_string());
             let (settings, src_path, proj_title, extra_glossary, items) = {
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 if let Some(prev) = st.translate_cancel.take() {
                     prev.store(true, Ordering::Relaxed);
                 }
@@ -1889,7 +2050,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 return;
             }
             let cancel = Arc::new(AtomicBool::new(false));
-            ctrl.state.lock().unwrap().translate_cancel = Some(Arc::clone(&cancel));
+            ctrl.lock_state().translate_cancel = Some(Arc::clone(&cancel));
             let ctrl_c = ctrl.clone();
             ctrl.rt.spawn(async move {
                 let proxy_p = ctrl_c.proxy.clone();
@@ -1917,7 +2078,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 })
                 .await;
                 {
-                    let mut st = ctrl_c.state.lock().unwrap();
+                    let mut st = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.translate_cancel = None;
                 }
                 let done_ev = json!({ "running": false, "done": total, "total": total, "engine": "" });
@@ -1935,9 +2096,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                             Some(tm.entries.len())
                         } else { None };
                         let applied = ctrl_c
-                            .state
-                            .lock()
-                            .unwrap()
+                            .lock_state()
                             .studio
                             .as_mut()
                             .map(|s| {
@@ -1953,7 +2112,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                                 String::new()
                             };
                             let note = if batch.is_fallback_free {
-                                format!("Переведено {applied}/{total}{err_suf} через {} (для литературного Q10 укажите Gemini/Claude/DeepL в Настройках)", batch.engine_label)
+                                format!("Переведено {applied}/{total}{err_suf} через {} (для литературного Q16 укажите Gemini/Claude/DeepL в Настройках)", batch.engine_label)
                             } else {
                                 format!("Переведено {applied}/{total}{err_suf} через {}", batch.engine_label)
                             };
@@ -1969,7 +2128,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             });
         }
         "test_translator" => {
-            let settings = ctrl.state.lock().unwrap().settings.clone();
+            let settings = ctrl.lock_state().settings.clone();
             let ctrl_c = ctrl.clone();
             ctrl.send_toast("info", "Проверка переводчика...");
             ctrl.rt.spawn(async move {
@@ -1985,7 +2144,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "studio_export_texts" => {
             let req_fmt = msg.payload.get("format").and_then(|x| x.as_str()).unwrap_or("").to_ascii_lowercase();
             let texts_opt = {
-                let st = ctrl.state.lock().unwrap();
+                let st = ctrl.lock_state();
                 st.studio.as_ref().map(|s| (s.title.clone(), s.texts.clone(), st.settings.translator_source_lang.clone(), st.settings.translator_target_lang.clone()))
             };
             if let Some((title, texts, sl, tl)) = texts_opt {
@@ -2027,7 +2186,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 {
                     if let Ok(txt) = storage::read_text_bom_safe(&fp) {
                         let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                        let count = if let Some(ref mut studio) = ctrl_c.state.lock().unwrap().studio {
+                        let count = if let Some(ref mut studio) = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner()).studio {
                             let pairs: Vec<(String, String)> = match ext.as_str() {
                                 "csv" => cat_engine::import_texts_csv(&txt, &studio.texts),
                                 "po" | "pot" => cat_engine::import_texts_po(&txt, &studio.texts),
@@ -2059,7 +2218,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             if let Ok(bytes) = B64.decode(clean_b64) {
                 let mut saved_pair = None;
                 {
-                    let mut st = ctrl.state.lock().unwrap();
+                    let mut st = ctrl.lock_state();
                     if let Some(ref mut studio) = st.studio {
                         let out = studio.project_dir.join("edited_textures").join(format!("{tex_id}_{}.png", Local::now().timestamp_millis()));
                         if let Some(p) = out.parent() { let _ = std::fs::create_dir_all(p); }
@@ -2072,7 +2231,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 }
                 if let Some((pid, out)) = saved_pair {
                     let url = register_media(&ctrl.media, format!("{pid}_{tex_id}_edit.png"), out);
-                    if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                    if let Some(ref mut studio) = ctrl.lock_state().studio {
                         if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == tex_id) {
                             tx.edited_url = Some(url);
                         }
@@ -2090,7 +2249,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     if let Ok(img) = image::open(&fp) {
                         let mut saved = None;
                         {
-                            let mut st = ctrl_c.state.lock().unwrap();
+                            let mut st = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(ref mut studio) = st.studio {
                                 let out = studio.project_dir.join("edited_textures").join(format!("{tex_id}_rep.png"));
                                 if let Some(p) = out.parent() { let _ = std::fs::create_dir_all(p); }
@@ -2102,7 +2261,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                         }
                         if let Some((pid, out)) = saved {
                             let url = register_media(&ctrl_c.media, format!("{pid}_{tex_id}_edit.png"), out);
-                            if let Some(ref mut studio) = ctrl_c.state.lock().unwrap().studio {
+                            if let Some(ref mut studio) = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner()).studio {
                                 if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == tex_id) {
                                     tx.edited_url = Some(url);
                                 }
@@ -2116,7 +2275,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_revert_texture" => {
             let tex_id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
-            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut studio) = ctrl.lock_state().studio {
                 studio.set_texture_override(tex_id, None);
                 if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == tex_id) {
                     tx.edited_url = None;
@@ -2128,7 +2287,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let mid = msg.payload.get("media_id").and_then(|x| x.as_str()).unwrap_or("");
             if let Some(cues_val) = msg.payload.get("cues") {
                 if let Ok(cues) = serde_json::from_value::<Vec<SubtitleCue>>(cues_val.clone()) {
-                    if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+                    if let Some(ref mut studio) = ctrl.lock_state().studio {
                         studio.set_subtitles(mid, cues);
                     }
                     ctrl.push_state();
@@ -2137,7 +2296,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_add_subtitle_cue" => {
             let mid = msg.payload.get("media_id").and_then(|x| x.as_str()).unwrap_or("");
-            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut studio) = ctrl.lock_state().studio {
                 let mut cues = studio.media.iter().find(|m| m.id == mid).map(|m| m.cues.clone()).unwrap_or_default();
                 let start = cues.last().map(|c| c.end_ms + 200).unwrap_or(0);
                 cues.push(SubtitleCue {
@@ -2161,7 +2320,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "studio_toggle_region_patch" => {
             let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let en = msg.payload.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
-            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut studio) = ctrl.lock_state().studio {
                 studio.toggle_region_patch(id, en);
             }
             ctrl.push_state();
@@ -2169,14 +2328,14 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "studio_toggle_bugfix" => {
             let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let en = msg.payload.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
-            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut studio) = ctrl.lock_state().studio {
                 studio.toggle_bugfix(id, en);
             }
             ctrl.push_state();
         }
         "studio_apply_all_safe_unlocks" => {
             let mut n = 0usize;
-            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut studio) = ctrl.lock_state().studio {
                 let ids: Vec<String> = studio.region_protections.iter().filter(|r| r.can_auto_patch && !r.enabled).map(|r| r.id.clone()).collect();
                 for id in ids { studio.toggle_region_patch(&id, true); n += 1; }
                 let bids: Vec<String> = studio.original_bugs.iter().filter(|b| b.can_auto_patch && !b.enabled).map(|b| b.id.clone()).collect();
@@ -2186,18 +2345,18 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             ctrl.send_toast("success", &format!("Включено безопасных патчей: {n}"));
         }
         "studio_undo" => {
-            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut studio) = ctrl.lock_state().studio {
                 if studio.undo() { ctrl.push_state(); }
             }
         }
         "studio_redo" => {
-            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut studio) = ctrl.lock_state().studio {
                 if studio.redo() { ctrl.push_state(); }
             }
         }
         "studio_create_branch" => {
             let name = msg.payload.get("name").and_then(|x| x.as_str()).unwrap_or("");
-            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.create_branch(name));
+            let res = ctrl.lock_state().studio.as_mut().map(|s| s.create_branch(name));
             match res {
                 Some(Ok(())) => { ctrl.push_state(); ctrl.send_toast("success", &format!("Создана и активна ветка: {name}")); }
                 Some(Err(e)) => ctrl.send_toast("error", &e),
@@ -2208,15 +2367,15 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let name = msg.payload.get("name").and_then(|x| x.as_str()).unwrap_or("");
             let mut reload_media = false;
             let res = {
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 st.studio.as_mut().map(|s| { let r = s.switch_branch(name); reload_media = r.is_ok(); r })
             };
             match res {
                 Some(Ok(())) => {
                     if reload_media {
-                        if let Some(mut studio) = ctrl.state.lock().unwrap().studio.take() {
+                        if let Some(mut studio) = ctrl.lock_state().studio.take() {
                             ctrl.register_studio_media(&mut studio);
-                            ctrl.state.lock().unwrap().studio = Some(studio);
+                            ctrl.lock_state().studio = Some(studio);
                         }
                     }
                     ctrl.push_state();
@@ -2228,7 +2387,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_delete_branch" => {
             let name = msg.payload.get("name").and_then(|x| x.as_str()).unwrap_or("");
-            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.delete_branch(name));
+            let res = ctrl.lock_state().studio.as_mut().map(|s| s.delete_branch(name));
             match res {
                 Some(Ok(())) => { ctrl.push_state(); ctrl.send_toast("info", &format!("Удалена ветка: {name}")); }
                 Some(Err(e)) => ctrl.send_toast("error", &e),
@@ -2237,7 +2396,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_commit" => {
             let message = msg.payload.get("message").and_then(|x| x.as_str()).unwrap_or("Контрольная точка");
-            if let Some(ref mut studio) = ctrl.state.lock().unwrap().studio {
+            if let Some(ref mut studio) = ctrl.lock_state().studio {
                 studio.commit(message);
                 ctrl.send_toast("success", &format!("Сохранена точка: {message}"));
             }
@@ -2245,7 +2404,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_restore_commit" => {
             let cid = msg.payload.get("commit_id").and_then(|x| x.as_str()).unwrap_or("");
-            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.restore_commit(cid));
+            let res = ctrl.lock_state().studio.as_mut().map(|s| s.restore_commit(cid));
             match res {
                 Some(Ok(())) => { ctrl.push_state(); ctrl.send_toast("success", "Точка сохранения восстановлена"); }
                 Some(Err(e)) => ctrl.send_toast("error", &e),
@@ -2254,7 +2413,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_merge_branch" => {
             let from = msg.payload.get("from").and_then(|x| x.as_str()).unwrap_or("");
-            let res = ctrl.state.lock().unwrap().studio.as_mut().map(|s| s.merge_branch(from));
+            let res = ctrl.lock_state().studio.as_mut().map(|s| s.merge_branch(from));
             match res {
                 Some(Ok(n)) => { ctrl.push_state(); ctrl.send_toast("success", &format!("Слияние завершено: применено {n} изменений")); }
                 Some(Err(e)) => ctrl.send_toast("error", &e),
@@ -2263,7 +2422,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_build_copy" => {
             let res = {
-                let mut st = ctrl.state.lock().unwrap();
+                let mut st = ctrl.lock_state();
                 st.studio.as_mut().map(|studio| {
                     let br = studio.active_branch_data().clone();
                     let tbl = studio.tbl_map();
@@ -2333,7 +2492,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "studio_test_build" => {
-            let info = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+            let info = ctrl.lock_state().studio.as_ref().and_then(|s| {
                 s.persisted.last_build.as_ref().map(|b| (PathBuf::from(&b.output_path), s.platform.clone()))
                     .or_else(|| Some((PathBuf::from(&s.persisted.source_path), s.platform.clone())))
             });
@@ -2345,13 +2504,13 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "studio_audit_build" => {
-            let target_path = ctrl.state.lock().unwrap().studio.as_ref().and_then(|s| {
+            let target_path = ctrl.lock_state().studio.as_ref().and_then(|s| {
                 s.persisted.last_build.as_ref().map(|b| PathBuf::from(&b.output_path))
                     .or_else(|| Some(PathBuf::from(&s.persisted.source_path)))
             });
             if let Some(tp) = target_path {
                 {
-                    let mut st = ctrl.state.lock().unwrap();
+                    let mut st = ctrl.lock_state();
                     st.settings.app_mode = "qa".to_string();
                     let _ = storage::save_settings(&st.settings);
                 }
@@ -2359,12 +2518,12 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "rerun_audit" => {
-            let paths: Vec<PathBuf> = ctrl.state.lock().unwrap().active_session.as_ref()
+            let paths: Vec<PathBuf> = ctrl.lock_state().active_session.as_ref()
                 .map(|s| s.dropped_input.iter().map(PathBuf::from).collect()).unwrap_or_default();
             if !paths.is_empty() { ctrl.start_audit_paths(paths); }
         }
         "cancel_audit" => {
-            if let Some(ref flag) = ctrl.state.lock().unwrap().cancel_flag {
+            if let Some(ref flag) = ctrl.lock_state().cancel_flag {
                 flag.store(true, Ordering::Relaxed);
                 ctrl.send_toast("info", "Отмена проверки...");
             }
@@ -2375,7 +2534,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 if let Ok(mut session) = storage::load_session_snapshot(Path::new(sp)) {
                     ctrl.register_existing_session_media(&mut session);
                     {
-                        let mut st = ctrl.state.lock().unwrap();
+                        let mut st = ctrl.lock_state();
                         st.active_session = Some(session);
                         st.settings.app_mode = "qa".to_string();
                     }
@@ -2388,7 +2547,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "toggle_issue_select" => {
             let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
             if !id.is_empty() {
-                if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                if let Some(ref mut session) = ctrl.lock_state().active_session {
                     if let Some(iss) = session.issues.iter_mut().find(|i| i.id == id) { iss.selected = !iss.selected; }
                 }
                 ctrl.push_state();
@@ -2396,7 +2555,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "select_issues_bulk" => {
             let mode = msg.payload.get("mode").and_then(|x| x.as_str()).unwrap_or("all");
-            if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+            if let Some(ref mut session) = ctrl.lock_state().active_session {
                 for iss in &mut session.issues {
                     iss.selected = match mode {
                         "none" => false,
@@ -2412,7 +2571,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "toggle_screenshot_select" => {
             let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
             if !id.is_empty() {
-                if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                if let Some(ref mut session) = ctrl.lock_state().active_session {
                     if let Some(s) = session.screenshots.iter_mut().find(|s| s.id == id) { s.selected = !s.selected; }
                 }
                 ctrl.push_state();
@@ -2422,7 +2581,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let note = msg.payload.get("note").and_then(|x| x.as_str()).map(|s| sanitize_no_emdash(s.trim()));
             if !id.is_empty() {
-                if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                if let Some(ref mut session) = ctrl.lock_state().active_session {
                     if let Some(s) = session.screenshots.iter_mut().find(|s| s.id == id) { s.user_note = note.filter(|x| !x.is_empty()); }
                     let _ = storage::save_session_snapshot(session);
                 }
@@ -2437,7 +2596,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let w = msg.payload.get("w").and_then(|v| v.as_f64()).unwrap_or(0.0).max(4.0) as u32;
             let h = msg.payload.get("h").and_then(|v| v.as_f64()).unwrap_or(0.0).max(4.0) as u32;
             if !shot_id.is_empty() && !comment.is_empty() {
-                if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+                if let Some(ref mut session) = ctrl.lock_state().active_session {
                     let fname = session.screenshots.iter().find(|s| s.id == shot_id).map(|s| s.filename.clone()).unwrap_or_default();
                     let next_pin = session.issues.iter().map(|i| i.pin_number).max().unwrap_or(0) + 1;
                     session.issues.push(AuditIssue {
@@ -2466,7 +2625,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "delete_manual_annotation" => {
             let id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let mut shot_to_refresh = None;
-            if let Some(ref mut session) = ctrl.state.lock().unwrap().active_session {
+            if let Some(ref mut session) = ctrl.lock_state().active_session {
                 if let Some(pos) = session.issues.iter().position(|i| i.id == id && i.origin == IssueOrigin::Manual) {
                     shot_to_refresh = session.issues[pos].screenshot_id.clone();
                     session.issues.remove(pos);
@@ -2476,7 +2635,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             if let Some(sid) = shot_to_refresh { ctrl.rerender_screenshot_annotation(&sid); } else { ctrl.push_state(); }
         }
         "copy_all_bundle" => {
-            let res = ctrl.state.lock().unwrap().active_session.as_ref().map(|session| {
+            let res = ctrl.lock_state().active_session.as_ref().map(|session| {
                 let iss = exporter::selected_issues(session);
                 let shots = exporter::selected_screenshots(session);
                 let cs = session.contact_sheet_path.as_deref().map(Path::new);
@@ -2494,7 +2653,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "copy_prompt_text" => {
-            let res = ctrl.state.lock().unwrap().active_session.as_ref().map(|session| {
+            let res = ctrl.lock_state().active_session.as_ref().map(|session| {
                 let iss = exporter::selected_issues(session);
                 let shots = exporter::selected_screenshots(session);
                 let cs = session.contact_sheet_path.as_deref().map(Path::new);
@@ -2503,7 +2662,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             if let Some(Ok(())) = res { ctrl.send_toast("success", "Текст задания скопирован"); }
         }
         "copy_screenshots_files" => {
-            let res = ctrl.state.lock().unwrap().active_session.as_ref().map(|session| {
+            let res = ctrl.lock_state().active_session.as_ref().map(|session| {
                 let files: Vec<PathBuf> = exporter::selected_screenshots(session).iter().map(|s| PathBuf::from(s.annotated_path.as_deref().unwrap_or(&s.original_path))).collect();
                 let n = files.len();
                 exporter::copy_files_hdrop(&files).map(|_| n)
@@ -2515,7 +2674,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "copy_contact_sheet" => {
-            let p_opt = ctrl.state.lock().unwrap().active_session.as_ref().and_then(|s| s.contact_sheet_path.clone());
+            let p_opt = ctrl.lock_state().active_session.as_ref().and_then(|s| s.contact_sheet_path.clone());
             if let Some(p) = p_opt {
                 match exporter::copy_image_dib_and_png(Path::new(&p)) {
                     Ok(()) => ctrl.send_toast("success", "Коллаж скопирован"),
@@ -2531,7 +2690,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 .get("mode")
                 .and_then(|x| x.as_str())
                 .unwrap_or(if use_orig { "clean" } else { "annotated" });
-            let p_res = ctrl.state.lock().unwrap().active_session.as_ref().and_then(|s| {
+            let p_res = ctrl.lock_state().active_session.as_ref().and_then(|s| {
                 s.screenshots.iter().find(|x| x.id == sid).map(|x| match mode {
                     "clean" => Ok(x.original_path.clone()),
                     "ref" => x
@@ -2552,12 +2711,12 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "dispatch_to_project" => {
-            let res = ctrl.state.lock().unwrap().active_session.as_ref().map(|session| {
+            let res = ctrl.lock_state().active_session.as_ref().map(|session| {
                 exporter::save_fix_packet_to_project(session, &exporter::selected_issues(session), &exporter::selected_screenshots(session))
             });
             match res {
                 Some(Ok(pkt)) => {
-                    if let Some(ref mut s) = ctrl.state.lock().unwrap().active_session {
+                    if let Some(ref mut s) = ctrl.lock_state().active_session {
                         s.last_fix_packet_dir = Some(pkt.packet_dir.clone());
                         s.last_fix_prompt_path = Some(pkt.prompt_md_path.clone());
                         let _ = storage::save_session_snapshot(s);
@@ -2571,7 +2730,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "dispatch_to_antigravity" => {
             let (pkt_res, agy_exe, game_dir) = {
-                let st = ctrl.state.lock().unwrap();
+                let st = ctrl.lock_state();
                 let agy = st.settings.agy_exe.clone();
                 let gdir = st.active_session.as_ref().map(|s| s.game_dir.clone()).unwrap_or_default();
                 let pkt = st.active_session.as_ref().map(|s| {
@@ -2580,7 +2739,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 (pkt, agy, gdir)
             };
             if let Some(Ok(pkt)) = pkt_res {
-                if let Some(ref mut s) = ctrl.state.lock().unwrap().active_session {
+                if let Some(ref mut s) = ctrl.lock_state().active_session {
                     s.last_fix_packet_dir = Some(pkt.packet_dir.clone());
                     s.last_fix_prompt_path = Some(pkt.prompt_md_path.clone());
                 }
@@ -2592,13 +2751,13 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "open_fix_packet_dir" => {
-            if let Some(d) = ctrl.state.lock().unwrap().active_session.as_ref().and_then(|s| s.last_fix_packet_dir.clone()) {
+            if let Some(d) = ctrl.lock_state().active_session.as_ref().and_then(|s| s.last_fix_packet_dir.clone()) {
                 let _ = open::that(d);
             }
         }
         "run_autofix" => {
             let (py, tools, gdir) = {
-                let st = ctrl.state.lock().unwrap();
+                let st = ctrl.lock_state();
                 (st.settings.python_exe.clone(), st.settings.tools_dir.clone(), st.active_session.as_ref().map(|s| PathBuf::from(&s.game_dir)))
             };
             let Some(game_dir) = gdir else { return };
@@ -2607,7 +2766,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                 let cancel = Arc::new(AtomicBool::new(false));
                 let mut logs = Vec::new();
                 let res = qa_runner::run_safe_autofix(&py, &tools, &game_dir, cancel, |lvl, line| logs.push(qa_runner::make_log(lvl, line))).await;
-                if let Some(ref mut s) = ctrl_c.state.lock().unwrap().active_session { s.logs.extend(logs); }
+                if let Some(ref mut s) = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner()).active_session { s.logs.extend(logs); }
                 match res {
                     Ok(code) => {
                         ctrl_c.send_toast("success", &format!("Автофикс завершен (код {code}). Перезапуск проверки..."));
@@ -2620,7 +2779,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         "search_rules" => {
             let query = msg.payload.get("query").and_then(|x| x.as_str()).unwrap_or("").to_string();
             let (py, tools) = {
-                let st = ctrl.state.lock().unwrap();
+                let st = ctrl.lock_state();
                 (st.settings.python_exe.clone(), st.settings.tools_dir.clone())
             };
             let proxy = ctrl.proxy.clone();
@@ -2634,7 +2793,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let num = msg.payload.get("rule_num").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             if num > 0 {
                 let (py, tools) = {
-                    let st = ctrl.state.lock().unwrap();
+                    let st = ctrl.lock_state();
                     (st.settings.python_exe.clone(), st.settings.tools_dir.clone())
                 };
                 let proxy = ctrl.proxy.clone();
@@ -2656,7 +2815,38 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "open_path" => {
-            if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) { let _ = open::that(p); }
+            if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) {
+                let pt = p.trim();
+                if pt.is_empty() || pt.contains("://") || pt.starts_with("\\\\") {
+                    ctrl.send_toast("warning", "Небезопасный путь заблокирован");
+                } else {
+                    let cand = Path::new(pt);
+                    if cand.exists() {
+                        if let Ok(canon) = std::fs::canonicalize(cand) {
+                            let clean = clean_windows_path(&canon);
+                            let safe_open = if canon.is_dir() {
+                                true
+                            } else {
+                                let ext = canon.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                                matches!(
+                                    ext.as_str(),
+                                    "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
+                                        | "txt" | "md" | "json" | "csv" | "log" | "html"
+                                        | "pdf" | "xml" | "po" | "xliff" | "tmx" | "tbx"
+                                        | "ips" | "bps" | "ups" | "tbl"
+                                )
+                            };
+                            if safe_open {
+                                let _ = open::that(&clean);
+                            } else {
+                                let _ = std::process::Command::new("explorer.exe")
+                                    .arg(format!("/select,{clean}"))
+                                    .spawn();
+                            }
+                        }
+                    }
+                }
+            }
         }
         "open_url" => {
             if let Some(u) = msg.payload.get("url").and_then(|x| x.as_str()) {
@@ -2711,7 +2901,10 @@ fn main() {
 
     let bundled_html = Arc::new(
         UI_INDEX_HTML
-            .replace("<!--STORM_CSS-->", &format!("<style>{UI_STYLES_CSS}</style>"))
+            .replace(
+                "<!--STORM_CSS-->",
+                &format!("<style>{}\n{UI_STYLES_CSS}</style>", embedded_fonts::UI_FONTS_CSS),
+            )
             .replace("src=\"/icon.png\"", &format!("src=\"{app_icon_url}\"")),
     );
 
@@ -2726,7 +2919,8 @@ fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    let tray_handle = tray::spawn_tray(proxy.clone(), &settings.theme, &settings.accent, &settings.language);
+    let eff_lang = if settings.language == "auto" { storage::detect_os_language() } else { settings.language.clone() };
+    let tray_handle = tray::spawn_tray(proxy.clone(), &settings.theme, &settings.accent, &eff_lang);
     let media: MediaMap = Arc::new(Mutex::new(HashMap::new()));
     let state = Arc::new(Mutex::new(BackendState {
         settings: settings.clone(),
@@ -2740,11 +2934,12 @@ fn main() {
         cancel_flag: None,
         translate_cancel: None,
         batch_dossiers: Vec::new(),
+        update_info: None,
     }));
 
     let ctrl = AppController { state: Arc::clone(&state), media: Arc::clone(&media), rt: Arc::clone(&rt), proxy: proxy.clone() };
 
-    let version_title = format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
+    let version_title = APP_NAME.to_string();
     let mut wb = WindowBuilder::new().with_title(version_title).with_decorations(false).with_transparent(false).with_visible(false);
     if let Some(icon) = load_window_icon() { wb = wb.with_window_icon(Some(icon)); }
     let window = wb.build(&event_loop).expect("Failed to create main window");
@@ -2762,7 +2957,7 @@ fn main() {
     }
 
     let taskbar_ctrl = taskbar::TaskbarController::new();
-    taskbar_ctrl.set_thumbnail_tooltip(win_hwnd, &format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
+    taskbar_ctrl.set_thumbnail_tooltip(win_hwnd, APP_NAME);
 
     let ipc_ctrl = ctrl.clone();
     let dnd_ctrl = ctrl.clone();
@@ -2791,19 +2986,23 @@ fn main() {
                             "m4a" => "audio/mp4",
                             _ => "image/png",
                         };
-                        return Response::builder().status(200).header(CONTENT_TYPE, mime).header("Cache-Control", "no-store").body(bytes.into()).unwrap();
+                        return Response::builder().status(200).header(CONTENT_TYPE, mime).header("Cache-Control", "no-store").body(bytes.into()).unwrap_or_else(|_| Response::new(Vec::new().into()));
                     }
                 }
-                return Response::builder().status(404).header(CONTENT_TYPE, "text/plain").body(Vec::new().into()).unwrap();
+                return Response::builder().status(404).header(CONTENT_TYPE, "text/plain").body(Vec::new().into()).unwrap_or_else(|_| Response::new(Vec::new().into()));
+            }
+            if let Some(font_bytes) = embedded_fonts::get_font(path) {
+                return Response::builder().status(200).header(CONTENT_TYPE, "font/woff2").header("Cache-Control", "public, max-age=31536000, immutable").body(font_bytes.to_vec().into()).unwrap_or_else(|_| Response::new(Vec::new().into()));
             }
             let (mime, body): (&str, Vec<u8>) = match path {
+                "/fonts.css" => ("text/css; charset=utf-8", embedded_fonts::UI_FONTS_CSS.as_bytes().to_vec()),
                 "/styles.css" => ("text/css; charset=utf-8", UI_STYLES_CSS.as_bytes().to_vec()),
                 "/i18n.js" => ("application/javascript; charset=utf-8", UI_I18N_JS.as_bytes().to_vec()),
                 "/app.js" => ("application/javascript; charset=utf-8", UI_APP_JS.as_bytes().to_vec()),
                 "/icon.png" => ("image/png", ICON_PNG_BYTES.to_vec()),
                 _ => ("text/html; charset=utf-8", html_for_proto.as_bytes().to_vec()),
             };
-            Response::builder().status(200).header(CONTENT_TYPE, mime).body(body.into()).unwrap()
+            Response::builder().status(200).header(CONTENT_TYPE, mime).body(body.into()).unwrap_or_else(|_| Response::new(Vec::new().into()))
         })
         .with_url("http://storm.localhost/index.html")
         .with_drag_drop_handler(move |event| match event {
@@ -2824,22 +3023,31 @@ fn main() {
         .expect("Failed to build WebView2");
 
     let show_proxy = proxy.clone();
+    let auto_upd = settings.auto_check_updates;
     rt.spawn(async move {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let _ = show_proxy.send_event(UserEvent::ShowMain);
+        if auto_upd {
+            tokio::time::sleep(Duration::from_millis(1800)).await;
+            let _ = show_proxy.send_event(UserEvent::CheckUpdates(false));
+        }
     });
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                window.set_visible(false);
+                if ctrl.lock_state().settings.close_to_tray {
+                    window.set_visible(false);
+                } else {
+                    let _ = webview.evaluate_script("window.__stormShowExitConfirm && window.__stormShowExitConfirm();");
+                }
             }
             Event::UserEvent(ev) => match ev {
                 UserEvent::ShowMain => { window.set_visible(true); window.set_minimized(false); window.set_focus(); }
                 UserEvent::HideToTray => { window.set_visible(false); }
                 UserEvent::ExitApp => {
-                    if let Some(ref flag) = ctrl.state.lock().unwrap().cancel_flag { flag.store(true, Ordering::Relaxed); }
+                    if let Some(ref flag) = ctrl.lock_state().cancel_flag { flag.store(true, Ordering::Relaxed); }
                     tray_handle.shutdown();
                     *control_flow = ControlFlow::Exit;
                 }
@@ -2853,7 +3061,7 @@ fn main() {
                     let _ = webview.evaluate_script(&format!("window.__stormDragOverlay && window.__stormDragOverlay({active});"));
                 }
                 UserEvent::DroppedPaths(paths) => {
-                    let studio_mode = ctrl.state.lock().unwrap().settings.app_mode == "studio";
+                    let studio_mode = ctrl.lock_state().settings.app_mode == "studio";
                     if studio_mode {
                         ctrl.start_studio_open_paths(paths);
                     } else {
@@ -2869,8 +3077,9 @@ fn main() {
                 UserEvent::EvalJs(script) => { let _ = webview.evaluate_script(&script); }
                 UserEvent::UpdateTrayTheme => {
                     let (t, a, l) = {
-                        let st = ctrl.state.lock().unwrap();
-                        (st.settings.theme.clone(), st.settings.accent.clone(), st.settings.language.clone())
+                        let st = ctrl.lock_state();
+                        let eff = if st.settings.language == "auto" { storage::detect_os_language() } else { st.settings.language.clone() };
+                        (st.settings.theme.clone(), st.settings.accent.clone(), eff)
                     };
                     tray_handle.update_theme(&t, &a, &l);
                     unsafe {
@@ -2881,6 +3090,27 @@ fn main() {
                 UserEvent::TaskbarTooltip(tip) => {
                     taskbar_ctrl.set_thumbnail_tooltip(win_hwnd, &tip);
                     tray_handle.update_tooltip(&tip);
+                }
+                UserEvent::CheckUpdates(manual) => {
+                    let proxy_u = ctrl.proxy.clone();
+                    ctrl.rt.spawn_blocking(move || {
+                        let info = updater::check_for_updates_blocking();
+                        let _ = proxy_u.send_event(UserEvent::UpdateCheckDone {
+                            info: Box::new(info),
+                            manual,
+                        });
+                    });
+                }
+                UserEvent::UpdateCheckDone { info, manual } => {
+                    ctrl.lock_state().update_info = Some((*info).clone());
+                    ctrl.push_state();
+                    if let Ok(json_s) = serde_json::to_string(&json!({ "info": info, "manual": manual })) {
+                        let _ = webview.evaluate_script(&format!("window.__stormUpdateCheckDone && window.__stormUpdateCheckDone({json_s});"));
+                    }
+                }
+                UserEvent::UpdateProgress { downloaded, total, pct } => {
+                    let js = format!("window.__stormUpdateProgress && window.__stormUpdateProgress({downloaded}, {total}, {pct});");
+                    let _ = webview.evaluate_script(&js);
                 }
                 UserEvent::Ipc(body) => {
                     if let Ok(msg) = serde_json::from_str::<IpcMessage>(&body) {

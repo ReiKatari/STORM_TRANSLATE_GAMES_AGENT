@@ -1,4 +1,7 @@
 fn main() {
+    println!("cargo:rerun-if-changed=assets/AppIcon.ico");
+    println!("cargo:rerun-if-changed=build.rs");
+
     #[cfg(target_os = "windows")]
     {
         let mut res = winres::WindowsResource::new();
@@ -6,15 +9,18 @@ fn main() {
             res.set_icon("assets/AppIcon.ico");
         }
         let ver = env!("CARGO_PKG_VERSION");
+        let win_ver = format!("{ver}.0");
         res.set("FileDescription", "STORM TRANSLATE GAMES AGENT");
         res.set("ProductName", "STORM TRANSLATE GAMES AGENT");
-        res.set("OriginalFilename", "storm_translate_games_agent.exe");
+        res.set("OriginalFilename", "STORM TRANSLATE GAMES AGENT.exe");
         res.set("CompanyName", "STORM TEAM");
-        res.set("FileVersion", ver);
+        res.set("FileVersion", &win_ver);
         res.set("ProductVersion", ver);
-        res.set_manifest(
-            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="STORM.TranslateGamesAgent" type="win32"/>
+        res.set_manifest(&format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="{win_ver}" processorArchitecture="*" name="STORM.TranslateGamesAgent" type="win32"/>
+  <description>STORM TRANSLATE GAMES AGENT</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
@@ -26,8 +32,15 @@ fn main() {
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
     </windowsSettings>
   </application>
-</assembly>"#,
-        );
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>"#
+        ));
         if let Err(e) = res.compile() {
             println!("cargo:warning=winres failed: {e}");
         }

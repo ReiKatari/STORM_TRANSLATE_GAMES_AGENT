@@ -1,6 +1,10 @@
 /target
 /Files
 /WORK
+/installer/bin
+/installer/obj
+/installer/Payload.zip
+*.old_storm
 *.bak
 *.tmp
 *.log

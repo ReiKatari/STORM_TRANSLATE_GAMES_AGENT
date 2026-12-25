@@ -1223,7 +1223,7 @@ pub fn extract_classic_pc_archive(raw: &[u8], fname: &str, limit: usize) -> Opti
                     valid = false;
                     break;
                 }
-            } else if off <= entries.last().unwrap().0 || off > raw.len() {
+            } else if entries.last().map(|e| off <= e.0).unwrap_or(false) || off > raw.len() {
                 valid = false;
                 break;
             }
@@ -2913,7 +2913,7 @@ pub fn audit_tbl_and_dte(tbl: Option<&TblMap>, tbl_path: Option<&str>, texts: &[
         let ru_lo: HashSet<char> = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя".chars().collect();
         for v in t.byte_to_str.values().chain(t.multi_map.values()) {
             if v.chars().count() == 1 {
-                let ch = v.chars().next().unwrap();
+                let Some(ch) = v.chars().next() else { continue };
                 if ru_up.contains(&ch) { upper_set.insert(ch); }
                 if ru_lo.contains(&ch) { lower_set.insert(ch); }
                 if matches!(ch, 'A' | 'B' | 'C' | 'E' | 'H' | 'K' | 'M' | 'O' | 'P' | 'T' | 'X' | 'a' | 'c' | 'e' | 'o' | 'p' | 'x') {
@@ -3699,7 +3699,7 @@ pub fn repack_westwood_pak(
             if first_off < 12 || first_off >= orig.len() || first_off > 65536 {
                 return None;
             }
-        } else if off <= entries.last().unwrap().0 || off > orig.len() {
+        } else if entries.last().map(|e| off <= e.0).unwrap_or(false) || off > orig.len() {
             return None;
         }
         if pos >= first_off {
@@ -5549,7 +5549,7 @@ pub fn lp_encode_vrc7_tiles(s: &str) -> Vec<u8> {
             rest = r;
             continue;
         }
-        let ch = rest.chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else { break };
         rest = &rest[ch.len_utf8()..];
         if ch == '\r' {
             continue;

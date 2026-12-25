@@ -212,7 +212,11 @@ pub fn filter_glossary_for_batch<'a>(glossary: &'a [(String, String)], items: &[
 }
 
 pub fn mask_placeholders(input: &str) -> (String, Vec<String>) {
-    let re = Regex::new(r"(%\d*\$?[sdfuxXoc%])|(\{[A-Za-z0-9_]+\})|(\[[A-Za-z0-9_:/\- ]+\])|(<[A-Za-z0-9_/]+>)").unwrap();
+    static RE_PH: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE_PH.get_or_init(|| {
+        Regex::new(r"(%\d*\$?[sdfuxXoc%])|(\{[A-Za-z0-9_]+\})|(\[[A-Za-z0-9_:/\- ]+\])|(<[A-Za-z0-9_/]+>)")
+            .expect("placeholder regex")
+    });
     let mut tokens = Vec::new();
     let out = re.replace_all(input, |caps: &regex::Captures| {
         let idx = tokens.len();
@@ -450,7 +454,7 @@ fn winhttp_request(
     };
 
     let pu = parse_url(url)?;
-    let agent = to_wide("STORM-TG-AGENT/2.5.0");
+    let agent = to_wide(&format!("STORM-TG-AGENT/{}", env!("CARGO_PKG_VERSION")));
     let host_w = to_wide(&pu.host);
     let method_w = to_wide(method);
     let path_w = to_wide(&pu.path_and_query);

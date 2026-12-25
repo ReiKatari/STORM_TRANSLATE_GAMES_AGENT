@@ -85,13 +85,14 @@ pub fn make_log(level: &str, text: impl Into<String>) -> LogLine {
 
 pub fn query_rules_stats(python_exe: &str, tools_dir: &str) -> RuleStats {
     let script = Path::new(tools_dir).join("storm_rules.py");
+    let default_stats = RuleStats {
+        rules_count: CURRENT_RULES_VERSION,
+        blocks_count: 150,
+        gates_count: ALL_GATES.len() as u32,
+        linter_checks: 222,
+    };
     if !script.is_file() {
-        return RuleStats {
-            rules_count: CURRENT_RULES_VERSION,
-            blocks_count: 127,
-            gates_count: 28,
-            linter_checks: 174,
-        };
+        return default_stats;
     }
     let mut cmd = std::process::Command::new(python_exe);
     cmd.arg(&script).arg("stats");
@@ -99,9 +100,9 @@ pub fn query_rules_stats(python_exe: &str, tools_dir: &str) -> RuleStats {
     if let Ok(out) = cmd.output() {
         let text = String::from_utf8_lossy(&out.stdout);
         let rules = extract_first_u32(&text, r"rules_count:\s*(\d+)").unwrap_or(CURRENT_RULES_VERSION);
-        let blocks = extract_first_u32(&text, r"blocks_count:\s*(\d+)").unwrap_or(127);
-        let gates = extract_first_u32(&text, r"gates_count:\s*(\d+)").unwrap_or(28);
-        let checks = extract_first_u32(&text, r"linter_checks:\s*(\d+)").unwrap_or(174);
+        let blocks = extract_first_u32(&text, r"blocks_count:\s*(\d+)").unwrap_or(150);
+        let gates = extract_first_u32(&text, r"gates_count:\s*(\d+)").unwrap_or(ALL_GATES.len() as u32);
+        let checks = extract_first_u32(&text, r"linter_checks:\s*(\d+)").unwrap_or(222);
         return RuleStats {
             rules_count: rules,
             blocks_count: blocks,
@@ -109,12 +110,7 @@ pub fn query_rules_stats(python_exe: &str, tools_dir: &str) -> RuleStats {
             linter_checks: checks,
         };
     }
-    RuleStats {
-        rules_count: CURRENT_RULES_VERSION,
-        blocks_count: 127,
-        gates_count: 28,
-        linter_checks: 174,
-    }
+    default_stats
 }
 
 fn extract_first_u32(text: &str, pat: &str) -> Option<u32> {
@@ -292,32 +288,68 @@ where
     let out_json = cache_dir.join("quality_report.json");
     let _ = fs::remove_file(&out_json);
 
+    let lvl_num: u32 = target_level
+        .trim_start_matches('Q')
+        .trim_start_matches('q')
+        .parse()
+        .unwrap_or(16);
+    let gate_supports_q16 = fs::read_to_string(&script)
+        .map(|s| s.contains("\"Q16\"") && s.contains("choices="))
+        .unwrap_or(false);
+    let runner_script = Path::new(tools_dir).join("storm_qa_runner.py");
+    let use_qa_runner = lvl_num >= 14 && !gate_supports_q16 && runner_script.is_file();
+
     let mut cmd = Command::new(python_exe);
-    cmd.arg(&script)
-        .arg("--game")
-        .arg(game_dir)
-        .arg("--level")
-        .arg(target_level)
-        .arg("--scorecard")
-        .arg("--silent-bg")
-        .arg("--defer-history")
-        .arg("--tools-dir")
-        .arg(tools_dir)
-        .arg("--report-dir")
-        .arg(cache_dir);
-    if all_files {
-        cmd.arg("--all-files");
-    }
-    if let Some(bp) = build_path {
-        if bp.is_file() {
-            cmd.arg("--build").arg(bp);
+    let launched_name: &str;
+    if use_qa_runner {
+        launched_name = "storm_qa_runner.py";
+        cmd.arg(&runner_script)
+            .arg("--game")
+            .arg(game_dir)
+            .arg("--level")
+            .arg(target_level)
+            .arg("--scorecard")
+            .arg("--silent-bg")
+            .arg("--tools-dir")
+            .arg(tools_dir)
+            .arg("--json-out")
+            .arg(cache_dir.join("runner_summary.json"));
+        if all_files {
+            cmd.arg("--all-files");
+        }
+    } else {
+        launched_name = "storm_dual_quality_gate.py";
+        let cli_level = if lvl_num >= 14 && !gate_supports_q16 {
+            "Q13"
+        } else {
+            target_level
+        };
+        cmd.arg(&script)
+            .arg("--game")
+            .arg(game_dir)
+            .arg("--level")
+            .arg(cli_level)
+            .arg("--scorecard")
+            .arg("--silent-bg")
+            .arg("--defer-history")
+            .arg("--tools-dir")
+            .arg(tools_dir)
+            .arg("--report-dir")
+            .arg(cache_dir);
+        if all_files {
+            cmd.arg("--all-files");
+        }
+        if let Some(bp) = build_path {
+            if bp.is_file() {
+                cmd.arg("--build").arg(bp);
+            }
         }
     }
     configure_silent_command(&mut cmd);
 
     on_log(
         "info",
-        &format!("Запуск storm_dual_quality_gate.py (--level {target_level}, --silent-bg)"),
+        &format!("Запуск {launched_name} (--level {target_level}, --silent-bg)"),
     );
     let code = run_command_streaming(cmd, cancel, |lvl, line| {
         let trimmed = line.trim();
@@ -605,16 +637,26 @@ fn parse_auxiliary_report_json(
     out: &mut Vec<AuditIssue>,
 ) {
     let tool = val.get("tool").and_then(|x| x.as_str()).unwrap_or(fname);
-    let gate = tool_to_gate(tool);
-    let Some(issues) = val.get("issues").and_then(|x| x.as_array()) else {
+    let gate = tool_to_gate_with_file(tool, fname);
+    let Some(issues) = val
+        .get("issues")
+        .or_else(|| val.get("violations"))
+        .and_then(|x| x.as_array())
+    else {
         return;
     };
     for it in issues {
-        let code = it.get("id").and_then(|x| x.as_str()).unwrap_or("ISSUE").to_string();
+        let code = it
+            .get("id")
+            .or_else(|| it.get("code"))
+            .or_else(|| it.get("issue_id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("ISSUE")
+            .to_string();
         let sev_str = it.get("severity").and_then(|x| x.as_str()).unwrap_or("WARNING");
         let severity = match sev_str.to_ascii_uppercase().as_str() {
             "CRITICAL" | "BLOCKER" | "FATAL" => IssueSeverity::Critical,
-            "ERROR" | "FAIL" => IssueSeverity::Error,
+            "ERROR" | "FAIL" | "HARD_FAIL" => IssueSeverity::Error,
             "INFO" | "SUSPECTED" => IssueSeverity::Suspected,
             _ => IssueSeverity::Warning,
         };
@@ -671,30 +713,72 @@ fn parse_auxiliary_report_json(
     }
 }
 
-fn tool_to_gate(tool: &str) -> &'static str {
-    let t = tool.to_ascii_lowercase();
-    if t.contains("linter") || t.contains("lqa") {
+fn tool_to_gate_with_file(tool: &str, fname: &str) -> &'static str {
+    let combined = format!("{tool} {fname}").to_ascii_lowercase();
+    if combined.contains("zero_occlusion") {
+        "G-ZERO-OCCLUSION"
+    } else if combined.contains("fidelity_lock") {
+        "G-FIDELITY-LOCK"
+    } else if combined.contains("selection_highlight") || combined.contains("selection_and_total") {
+        if combined.contains("total_asset_parity") { "G-TOTAL-ASSET-PARITY" } else { "G-SELECTION-HIGHLIGHT" }
+    } else if combined.contains("total_asset_parity") {
+        "G-TOTAL-ASSET-PARITY"
+    } else if combined.contains("artist_parity") {
+        "G-ARTIST-PARITY"
+    } else if combined.contains("linguistic_layout") {
+        "G-LINGUISTIC-LAYOUT"
+    } else if combined.contains("viewport_overflow") {
+        "G-VIEWPORT-OVERFLOW"
+    } else if combined.contains("q16_precision") {
+        if combined.contains("confusable") {
+            "G-ANTI-CONFUSABLE"
+        } else if combined.contains("collision") || combined.contains("uniform") || combined.contains("layout_geom") {
+            "G-UI-LAYOUT-GEOMETRY"
+        } else if combined.contains("grammar") || combined.contains("context") {
+            "G-CONTEXT-GRAMMAR"
+        } else {
+            "G-CYRILLIC-METRICS"
+        }
+    } else if combined.contains("desktop_ui") {
+        "G-DESKTOP-UI"
+    } else if combined.contains("serialization") || combined.contains("pc_launcher") {
+        "G-SERIALIZATION"
+    } else if combined.contains("absolute") {
+        "G-ABSOLUTE"
+    } else if combined.contains("immortal") {
+        "G-IMMORTAL"
+    } else if combined.contains("sovereign") {
+        "G-SOVEREIGN"
+    } else if combined.contains("ultimate") {
+        "G-ULTIMATE"
+    } else if combined.contains("paragon") {
+        "G-PARAGON"
+    } else if combined.contains("apex") {
+        "G-APEX"
+    } else if combined.contains("lqa") || combined.contains("storm_lqa_linter") {
         "G-TEXT"
-    } else if t.contains("font") {
+    } else if combined.contains("font") {
         "G-FONT"
-    } else if t.contains("texture") || t.contains("ocr") {
+    } else if combined.contains("texture") || combined.contains("ocr") {
         "G-TEXTURE"
-    } else if t.contains("logo") {
+    } else if combined.contains("logo") {
         "G-LOGO"
-    } else if t.contains("layout") {
+    } else if combined.contains("layout") {
         "G-LAYOUT"
-    } else if t.contains("live_boot") || t.contains("liveboot") {
+    } else if combined.contains("live_boot") || combined.contains("liveboot") {
         "G-LIVEBOOT"
-    } else if t.contains("regress") {
+    } else if combined.contains("regress") {
         "G-REGRESSION"
-    } else if t.contains("av") || t.contains("audio") {
+    } else if combined.contains("av") || combined.contains("audio") {
         "G-AV"
-    } else if t.contains("master") {
+    } else if combined.contains("master") {
         "G-BINARY"
-    } else if t.contains("grand") {
+    } else if combined.contains("grand") {
         "G-ART-PRESERVATION"
-    } else if t.contains("ultra") {
+    } else if combined.contains("ultra") {
         "G-ULTRA"
+    } else if combined.contains("linter") {
+        "G-TEXT"
     } else {
         "G-RULES"
     }
@@ -758,6 +842,22 @@ fn recommendation_for_gate(gate: &str, msg: &str) -> String {
         "G-LIVEBOOT" => "Пересоберите образ и сделайте свежий фоновый захват кадров в qa/captures/<sha8>/.".to_string(),
         "G-AV" => "Проверьте русские субтитры (.srt/.ass), qa/av_dub.json и синхронизацию с оригинальной речью.".to_string(),
         "G-BINARY" => "Пересчитайте аппаратную контрольную сумму ROM/заголовок и проверьте целостность патча.".to_string(),
+        "G-ZERO-OCCLUSION" => "Устраните перекрытие фона/альфы RGBA и проверьте скриншот через storm_zero_occlusion_linter.py.".to_string(),
+        "G-FIDELITY-LOCK" => "Соблюдайте эталон style_dna.json и визуальный/геометрический Fidelity Lock (Q12 Paragon).".to_string(),
+        "G-TOTAL-ASSET-PARITY" => "Обеспечьте 100% паритет всех локализуемых текстур, логотипов и вариантов без пропусков.".to_string(),
+        "G-SELECTION-HIGHLIGHT" => "Расширьте область выделения активных пунктов меню на всю длину локализованного текста.".to_string(),
+        "G-ARTIST-PARITY" => "Перерисуйте графику/логотип через storm_artist_redraw_engine.py (паритет 2px, 0 процедурных примитивов).".to_string(),
+        "G-LINGUISTIC-LAYOUT" => "Проверьте анатомию кириллицы, кегль меню, переносы, столбцы, склонения и двуязычный ввод.".to_string(),
+        "G-VIEWPORT-OVERFLOW" => "Устраните выход текста и виджетов за границы вьюпорта и перепроверьте OCR-полноту.".to_string(),
+        "G-CYRILLIC-METRICS" => "Исправьте выносные зоны кириллицы (р/у/ф/д/ц/щ/б/ё/й) и пропорциональную ширину (ъ/ы/ю).".to_string(),
+        "G-ANTI-CONFUSABLE" => "Улучшите различимость сходных символов Э/З/3, Л/П/А, Д/А в обоих регистрах.".to_string(),
+        "G-UI-LAYOUT-GEOMETRY" => "Выровняйте шрифты вкладок/меню (scaleX=1.0), расширьте контейнеры до сжатия текста и уберите коллизии.".to_string(),
+        "G-CONTEXT-GRAMMAR" => "Исправьте контекстный перевод UI, род говорящего/адресата, 6 падежей, плюрализацию 1/2-4/5+ и ты/вы.".to_string(),
+        "G-SERIALIZATION" => "Проверьте ключи XML/JSON/INI/.NET #US, BOM, локаль чисел и целостность ресурсов ПК.".to_string(),
+        "G-DESKTOP-UI" => "Проверьте границы WinForms/Win32, DPI-масштабирование и каноническую верстку установщика.".to_string(),
+        "G-APEX" | "G-PARAGON" | "G-ULTIMATE" | "G-SOVEREIGN" | "G-IMMORTAL" | "G-ABSOLUTE" => {
+            "Закройте все блокирующие проверки профилей Q11-Q16 и обновите подписи в qa/studio_council_report.json.".to_string()
+        }
         _ => {
             if msg.contains("qa/") || msg.contains("metrics.json") {
                 "Заполните недостающие файлы конфигурации в qa/ (storm_qa_init.py) без TODO и повторите проверку.".to_string()
@@ -1537,4 +1637,37 @@ where
         }
     })
     .await
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_to_gate_routes_q16_linters_before_generic_linter() {
+        assert_eq!(tool_to_gate_with_file("storm_zero_occlusion_linter", "zero_occlusion_report.json"), "G-ZERO-OCCLUSION");
+        assert_eq!(tool_to_gate_with_file("storm_fidelity_lock_linter", "fidelity_lock_report.json"), "G-FIDELITY-LOCK");
+        assert_eq!(tool_to_gate_with_file("storm_viewport_overflow_linter", "viewport_overflow_report.json"), "G-VIEWPORT-OVERFLOW");
+        assert_eq!(tool_to_gate_with_file("storm_artist_parity_linter", "artist_parity_report.json"), "G-ARTIST-PARITY");
+        assert_eq!(tool_to_gate_with_file("storm_q16_precision_linter", "q16_precision_report.json"), "G-CYRILLIC-METRICS");
+        assert_eq!(tool_to_gate_with_file("storm_lqa_linter", "lqa_report.json"), "G-TEXT");
+    }
+
+    #[test]
+    fn parse_auxiliary_report_handles_violations_code_and_hard_fail() {
+        let json: Value = serde_json::from_str(r#"{
+            "tool": "storm_viewport_overflow_linter",
+            "violations": [
+                {"code": "VP-OVERFLOW-01", "severity": "HARD_FAIL", "where": "menu.png", "message": "Text exceeds right edge"}
+            ]
+        }"#).expect("valid json");
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        parse_auxiliary_report_json(&json, "viewport_overflow_report.json", &[], &HashMap::new(), &mut seen, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].gate, "G-VIEWPORT-OVERFLOW");
+        assert_eq!(out[0].code, "VP-OVERFLOW-01");
+        assert_eq!(out[0].severity, IssueSeverity::Error);
+    }
 }

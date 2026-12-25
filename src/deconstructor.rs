@@ -111,7 +111,7 @@ impl TblMap {
                 }
             }
             if !matched {
-                let ch = rem.chars().next().unwrap();
+                let Some(ch) = rem.chars().next() else { break };
                 if ch.is_ascii() {
                     out.push(ch as u8);
                 } else {
@@ -381,7 +381,7 @@ pub fn deconstruct_game(
                 notes.push("CUE лист не ссылается на существующий BIN трек.".to_string());
             }
         } else if matches!(ext.as_str(), "rpa") {
-            let (rt, rtx, rn) = extract_renpy_rpa_py(python_exe, source_path, &extracted_dir);
+            let (rt, rtx, rn) = extract_renpy_rpa_native( source_path, &extracted_dir);
             texts.extend(rt);
             textures.extend(rtx);
             if let Some(n) = rn {
@@ -591,7 +591,7 @@ pub fn deconstruct_game(
             }
         }
         for rf in rpa_files.into_iter().take(4) {
-            let (rt, rtx, rn) = extract_renpy_rpa_py(python_exe, &rf, &extracted_dir);
+            let (rt, rtx, rn) = extract_renpy_rpa_native( &rf, &extracted_dir);
             texts.extend(rt);
             textures.extend(rtx);
             if let Some(n) = rn {
@@ -2570,9 +2570,9 @@ pub fn scan_original_1g_bugs(
     let mut out = Vec::new();
     let low_title = game_title.to_ascii_lowercase();
 
-    // 1. Official STORM known_1g_bugs_registry.json
-    let reg_path = Path::new(r"F:\STORM ALL PROJECTS\tools\known_1g_bugs_registry.json");
-    if let Ok(txt) = read_text_bom_safe(reg_path) {
+    // 1. Official STORM known_1g_bugs_registry.json (resolved portably)
+    if let Some(reg_path) = resolve_1g_bugs_registry(None) {
+        if let Ok(txt) = read_text_bom_safe(&reg_path) {
         if let Ok(v) = serde_json::from_str::<Value>(&txt) {
             if let Some(games) = v.get("games").and_then(|g| g.as_array()) {
                 for g in games {
@@ -2606,6 +2606,8 @@ pub fn scan_original_1g_bugs(
                 }
             }
         }
+    }
+
     }
 
     // 2. Built-in extended 1G developer bug database (including Lagrange Point!)
@@ -3541,10 +3543,9 @@ fn build_patched_7z_archive(
     warnings: &mut Vec<String>,
     skipped_details: &mut Vec<BuildSkipDetail>,
 ) -> Result<(usize, usize, usize, usize, bool), String> {
-    let sz_exe = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
-    if !sz_exe.is_file() {
-        return Err("7z.exe не найден для пересборки .7z архива.".to_string());
-    }
+    let Some(sz_exe) = resolve_external_tool("7z.exe") else {
+        return Err("7z.exe не найден для пересборки .7z архива (проверьте папку tools/, PATH или C:\\Program Files\\7-Zip).".to_string());
+    };
     let mut texts_by_file: BTreeMap<String, Vec<&StudioTextEntry>> = BTreeMap::new();
     for t in texts {
         if text_overrides.get(&t.id).map(|v| !v.trim().is_empty()).unwrap_or(false) {
@@ -3565,16 +3566,26 @@ fn build_patched_7z_archive(
     }
     let _ = fs::remove_dir_all(stage_dir);
     fs::create_dir_all(stage_dir).map_err(|e| format!("Создание временной папки 7z: {e}"))?;
-    let mut xcmd = std::process::Command::new(sz_exe);
+    let mut safe_targets = Vec::new();
+    for tf in &target_files {
+        if let Ok(rel) = validate_relative_archive_member(tf) {
+            safe_targets.push((tf.clone(), rel));
+        }
+    }
+    if safe_targets.is_empty() {
+        return Err("Не найдены безопасные относительные пути внутри архива 7z.".to_string());
+    }
+    let mut xcmd = std::process::Command::new(&sz_exe);
     xcmd.args(["x", "-y", &format!("-o{}", stage_dir.display())]).arg(source_path);
-    for tf in &target_files { xcmd.arg(tf); }
+    for (tf, _) in &safe_targets { xcmd.arg(tf); }
     configure_silent_std_command(&mut xcmd);
     let _ = xcmd.output().map_err(|e| format!("7z extract: {e}"))?;
 
     let mut updated = Vec::new();
     let (mut tot_t, mut tot_x, mut tot_r, mut tot_b, mut csum) = (0, 0, 0, 0, false);
-    for tf in &target_files {
-        let fp = stage_dir.join(tf);
+    for (tf_str, rel_path) in &safe_targets {
+        let tf = tf_str.as_str();
+        let fp = stage_dir.join(rel_path);
         if !fp.is_file() { continue; }
         let Ok(orig_b) = fs::read(&fp) else { continue };
         let ft = texts_by_file.get(tf).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -3584,7 +3595,7 @@ fn build_patched_7z_archive(
             region_patches, bugfixes, tbl, re_report, warnings, skipped_details,
         );
         if pt + px + ar + ab > 0 && fs::write(&fp, &nb).is_ok() {
-            updated.push(tf.clone());
+            updated.push(tf);
             tot_t += pt; tot_x += px; tot_r += ar; tot_b += ab; csum |= cs;
         }
     }
@@ -3968,10 +3979,7 @@ pub fn build_patched_copy(
 }
 
 fn probe_chd_info(path: &Path) -> Option<String> {
-    let chdman = Path::new(r"F:\STORM ALL PROJECTS\tools\chdman.exe");
-    if !chdman.is_file() {
-        return None;
-    }
+    let chdman = resolve_external_tool("chdman.exe")?;
     let mut cmd = std::process::Command::new(chdman);
     cmd.args(["info", "-i"]).arg(path);
     configure_silent_std_command(&mut cmd);
@@ -3987,114 +3995,638 @@ fn probe_chd_info(path: &Path) -> Option<String> {
     Some(parts.join(" | "))
 }
 
-fn extract_renpy_rpa_py(
-    python_exe: &str,
+pub(crate) fn resolve_external_tool(exe_name: &str) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p1 = dir.join("tools").join(exe_name);
+            if p1.is_file() { return Some(p1); }
+            let p2 = dir.join(exe_name);
+            if p2.is_file() { return Some(p2); }
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(exe_name);
+            if cand.is_file() { return Some(cand); }
+        }
+    }
+    if exe_name.eq_ignore_ascii_case("7z.exe") {
+        for cand in [
+            r"C:\Program Files\7-Zip\7z.exe",
+            r"C:\Program Files (x86)\7-Zip\7z.exe",
+        ] {
+            let p = PathBuf::from(cand);
+            if p.is_file() { return Some(p); }
+        }
+    }
+    let legacy = Path::new(r"F:\STORM ALL PROJECTS\tools").join(exe_name);
+    if legacy.is_file() {
+        return Some(legacy);
+    }
+    None
+}
+
+pub(crate) fn resolve_1g_bugs_registry(tools_dir: Option<&str>) -> Option<PathBuf> {
+    if let Some(td) = tools_dir {
+        let p = Path::new(td).join("..").join("known_1g_bugs_registry.json");
+        if p.is_file() { return Some(p); }
+        let p2 = Path::new(td).join("known_1g_bugs_registry.json");
+        if p2.is_file() { return Some(p2); }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p = dir.join("tools").join("known_1g_bugs_registry.json");
+            if p.is_file() { return Some(p); }
+        }
+    }
+    let legacy = PathBuf::from(r"F:\STORM ALL PROJECTS\tools\known_1g_bugs_registry.json");
+    if legacy.is_file() { return Some(legacy); }
+    None
+}
+
+fn is_reserved_dos_name(stem: &str) -> bool {
+    let up = stem.to_ascii_uppercase();
+    matches!(
+        up.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
+pub(crate) fn sanitize_archive_filename(raw: &str) -> String {
+    let had_sep = raw.contains('/') || raw.contains('\\');
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut modified = had_sep;
+    for ch in raw.chars() {
+        if ch.is_control() {
+            modified = true;
+            continue;
+        }
+        if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            cleaned.push('_');
+            modified = true;
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let trimmed = cleaned.trim().trim_end_matches('.').trim();
+    if trimmed != cleaned {
+        modified = true;
+    }
+    let mut base = if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        modified = true;
+        "_entry".to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    let (stem_raw, ext_raw) = match base.rfind('.') {
+        Some(idx) if idx > 0 && base.len() - idx <= 17 => (&base[..idx], &base[idx..]),
+        _ => (base.as_str(), ""),
+    };
+    let mut stem = stem_raw.trim_end_matches('.').trim().to_string();
+    let first_seg = stem.split('.').next().unwrap_or("");
+    if is_reserved_dos_name(first_seg) {
+        stem = format!("_{stem}");
+        modified = true;
+    }
+    if stem.is_empty() {
+        stem = "_entry".to_string();
+        modified = true;
+    }
+    if stem.chars().count() > 120 {
+        stem = stem.chars().take(120).collect();
+        modified = true;
+    }
+    if modified {
+        let mut h = crc32fast::Hasher::new();
+        h.update(raw.as_bytes());
+        let hash = h.finalize();
+        base = format!("{stem}_{hash:08x}{ext_raw}");
+    } else {
+        base = format!("{stem}{ext_raw}");
+    }
+    base
+}
+
+pub(crate) fn validate_relative_archive_member(rel: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let norm = rel.replace('\\', "/");
+    if norm.is_empty() || norm.starts_with('/') || norm.contains('\0') {
+        return Err(format!("Unsafe archive member path: {rel}"));
+    }
+    let p = Path::new(&norm);
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                let first = s.split('.').next().unwrap_or("");
+                if is_reserved_dos_name(first) {
+                    return Err(format!("Reserved DOS name in archive member: {rel}"));
+                }
+                out.push(seg);
+            }
+            Component::CurDir => {}
+            _ => return Err(format!("Traversal rejected in archive member: {rel}")),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err(format!("Empty archive member path: {rel}"));
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug)]
+enum PickleVal {
+    Mark,
+    None,
+    #[allow(dead_code)]
+    Bool(bool),
+    Int(i128),
+    Bytes(Vec<u8>),
+    Str(String),
+    List(Vec<PickleVal>),
+    Tuple(Vec<PickleVal>),
+    Dict(Vec<(PickleVal, PickleVal)>),
+}
+
+fn pickle_val_to_u64(v: &PickleVal) -> Option<u64> {
+    match v {
+        PickleVal::Int(n) if *n >= 0 => u64::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+fn pickle_val_to_string(v: &PickleVal) -> Option<String> {
+    match v {
+        PickleVal::Str(s) => Some(s.clone()),
+        PickleVal::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    }
+}
+
+fn parse_pickle_line<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8], String> {
+    let start = *pos;
+    while *pos < data.len() && data[*pos] != b'\n' {
+        *pos += 1;
+    }
+    if *pos >= data.len() {
+        return Err("Unexpected EOF reading pickle line".to_string());
+    }
+    let slice = &data[start..*pos];
+    *pos += 1;
+    Ok(slice)
+}
+
+fn parse_pickle_i128_le(bytes: &[u8]) -> i128 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let neg = (bytes[bytes.len() - 1] & 0x80) != 0;
+    let mut acc: i128 = 0;
+    for (i, &b) in bytes.iter().take(16).enumerate() {
+        acc |= (b as i128) << (i * 8);
+    }
+    if neg && bytes.len() < 16 {
+        let sign_bits = !0i128 << (bytes.len() * 8);
+        acc |= sign_bits;
+    }
+    acc
+}
+
+fn safe_decode_pickle_data(data: &[u8]) -> Result<PickleVal, String> {
+    if data.len() > 64 * 1024 * 1024 {
+        return Err("Pickle index exceeds 64 MiB safety limit".to_string());
+    }
+    let mut pos = 0usize;
+    let mut stack: Vec<PickleVal> = Vec::new();
+    let mut memo: HashMap<u64, PickleVal> = HashMap::new();
+    let mut ops = 0usize;
+
+    let read_exact = |p: &mut usize, n: usize| -> Result<&[u8], String> {
+        let end = p.checked_add(n).ok_or_else(|| "Pickle length overflow".to_string())?;
+        if end > data.len() {
+            return Err("Unexpected EOF in pickle stream".to_string());
+        }
+        let s = &data[*p..end];
+        *p = end;
+        Ok(s)
+    };
+    let pop_mark = |stk: &mut Vec<PickleVal>| -> Result<Vec<PickleVal>, String> {
+        let idx = stk
+            .iter()
+            .rposition(|v| matches!(v, PickleVal::Mark))
+            .ok_or_else(|| "Pickle MARK missing".to_string())?;
+        let items = stk.split_off(idx + 1);
+        stk.pop();
+        Ok(items)
+    };
+
+    while pos < data.len() {
+        ops += 1;
+        if ops > 500_000 {
+            return Err("Pickle opcode count exceeded safety limit".to_string());
+        }
+        let op = data[pos];
+        pos += 1;
+        match op {
+            b'.' => {
+                // STOP
+                return stack.pop().ok_or_else(|| "Empty pickle stack at STOP".to_string());
+            }
+            0x80 => { let _ = read_exact(&mut pos, 1)?; } // PROTO
+            0x95 => { let _ = read_exact(&mut pos, 8)?; } // FRAME
+            b'(' => stack.push(PickleVal::Mark), // MARK
+            b'N' => stack.push(PickleVal::None), // NONE
+            0x88 => stack.push(PickleVal::Bool(true)), // NEWTRUE
+            0x89 => stack.push(PickleVal::Bool(false)), // NEWFALSE
+            b'}' => stack.push(PickleVal::Dict(Vec::new())), // EMPTY_DICT
+            b']' => stack.push(PickleVal::List(Vec::new())), // EMPTY_LIST
+            b')' => stack.push(PickleVal::Tuple(Vec::new())), // EMPTY_TUPLE
+            0x85 => { // TUPLE1
+                let a = stack.pop().ok_or("TUPLE1 underflow")?;
+                stack.push(PickleVal::Tuple(vec![a]));
+            }
+            0x86 => { // TUPLE2
+                let b = stack.pop().ok_or("TUPLE2 underflow")?;
+                let a = stack.pop().ok_or("TUPLE2 underflow")?;
+                stack.push(PickleVal::Tuple(vec![a, b]));
+            }
+            0x87 => { // TUPLE3
+                let c = stack.pop().ok_or("TUPLE3 underflow")?;
+                let b = stack.pop().ok_or("TUPLE3 underflow")?;
+                let a = stack.pop().ok_or("TUPLE3 underflow")?;
+                stack.push(PickleVal::Tuple(vec![a, b, c]));
+            }
+            b't' => { // TUPLE
+                let items = pop_mark(&mut stack)?;
+                stack.push(PickleVal::Tuple(items));
+            }
+            b'l' => { // LIST
+                let items = pop_mark(&mut stack)?;
+                stack.push(PickleVal::List(items));
+            }
+            b'd' => { // DICT
+                let items = pop_mark(&mut stack)?;
+                let mut pairs = Vec::with_capacity(items.len() / 2);
+                let mut it = items.into_iter();
+                while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                    pairs.push((k, v));
+                }
+                stack.push(PickleVal::Dict(pairs));
+            }
+            b'a' => { // APPEND
+                let val = stack.pop().ok_or("APPEND underflow")?;
+                if let Some(PickleVal::List(lst)) = stack.last_mut() {
+                    lst.push(val);
+                } else {
+                    return Err("APPEND target is not list".to_string());
+                }
+            }
+            b'e' => { // APPENDS
+                let items = pop_mark(&mut stack)?;
+                if let Some(PickleVal::List(lst)) = stack.last_mut() {
+                    lst.extend(items);
+                } else {
+                    return Err("APPENDS target is not list".to_string());
+                }
+            }
+            b's' => { // SETITEM
+                let val = stack.pop().ok_or("SETITEM underflow")?;
+                let key = stack.pop().ok_or("SETITEM underflow")?;
+                if let Some(PickleVal::Dict(d)) = stack.last_mut() {
+                    d.push((key, val));
+                } else {
+                    return Err("SETITEM target is not dict".to_string());
+                }
+            }
+            b'u' => { // SETITEMS
+                let items = pop_mark(&mut stack)?;
+                if let Some(PickleVal::Dict(d)) = stack.last_mut() {
+                    let mut it = items.into_iter();
+                    while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                        d.push((k, v));
+                    }
+                } else {
+                    return Err("SETITEMS target is not dict".to_string());
+                }
+            }
+            b'K' => { // BININT1
+                let b = read_exact(&mut pos, 1)?[0];
+                stack.push(PickleVal::Int(b as i128));
+            }
+            b'M' => { // BININT2
+                let b = read_exact(&mut pos, 2)?;
+                stack.push(PickleVal::Int(u16::from_le_bytes([b[0], b[1]]) as i128));
+            }
+            b'J' => { // BININT
+                let b = read_exact(&mut pos, 4)?;
+                stack.push(PickleVal::Int(i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as i128));
+            }
+            b'I' => { // INT (ASCII)
+                let line = String::from_utf8_lossy(parse_pickle_line(data, &mut pos)?);
+                let s = line.trim();
+                if s == "01" {
+                    stack.push(PickleVal::Bool(true));
+                } else if s == "00" {
+                    stack.push(PickleVal::Bool(false));
+                } else {
+                    let n = s.parse::<i128>().map_err(|e| format!("Bad INT: {e}"))?;
+                    stack.push(PickleVal::Int(n));
+                }
+            }
+            b'L' => { // LONG (ASCII)
+                let line = String::from_utf8_lossy(parse_pickle_line(data, &mut pos)?);
+                let s = line.trim().trim_end_matches('L');
+                let n = s.parse::<i128>().map_err(|e| format!("Bad LONG: {e}"))?;
+                stack.push(PickleVal::Int(n));
+            }
+            0x8A => { // LONG1
+                let n = read_exact(&mut pos, 1)?[0] as usize;
+                let b = read_exact(&mut pos, n)?;
+                stack.push(PickleVal::Int(parse_pickle_i128_le(b)));
+            }
+            0x8B => { // LONG4
+                let lb = read_exact(&mut pos, 4)?;
+                let n = i32::from_le_bytes([lb[0], lb[1], lb[2], lb[3]]).max(0) as usize;
+                let b = read_exact(&mut pos, n)?;
+                stack.push(PickleVal::Int(parse_pickle_i128_le(b)));
+            }
+            b'G' => { // BINFLOAT
+                let _ = read_exact(&mut pos, 8)?;
+                stack.push(PickleVal::Int(0));
+            }
+            0x8C => { // SHORT_BINUNICODE
+                let n = read_exact(&mut pos, 1)?[0] as usize;
+                let b = read_exact(&mut pos, n)?;
+                stack.push(PickleVal::Str(String::from_utf8_lossy(b).into_owned()));
+            }
+            b'X' => { // BINUNICODE
+                let lb = read_exact(&mut pos, 4)?;
+                let n = u32::from_le_bytes([lb[0], lb[1], lb[2], lb[3]]) as usize;
+                let b = read_exact(&mut pos, n)?;
+                stack.push(PickleVal::Str(String::from_utf8_lossy(b).into_owned()));
+            }
+            0x8D => { // BINUNICODE8
+                let lb = read_exact(&mut pos, 8)?;
+                let n = u64::from_le_bytes([lb[0], lb[1], lb[2], lb[3], lb[4], lb[5], lb[6], lb[7]]) as usize;
+                let b = read_exact(&mut pos, n)?;
+                stack.push(PickleVal::Str(String::from_utf8_lossy(b).into_owned()));
+            }
+            b'V' => { // UNICODE
+                let line = parse_pickle_line(data, &mut pos)?;
+                stack.push(PickleVal::Str(String::from_utf8_lossy(line).into_owned()));
+            }
+            b'C' => { // SHORT_BINBYTES
+                let n = read_exact(&mut pos, 1)?[0] as usize;
+                let b = read_exact(&mut pos, n)?;
+                stack.push(PickleVal::Bytes(b.to_vec()));
+            }
+            b'B' => { // BINBYTES
+                let lb = read_exact(&mut pos, 4)?;
+                let n = u32::from_le_bytes([lb[0], lb[1], lb[2], lb[3]]) as usize;
+                let b = read_exact(&mut pos, n)?;
+                stack.push(PickleVal::Bytes(b.to_vec()));
+            }
+            0x8E => { // BINBYTES8
+                let lb = read_exact(&mut pos, 8)?;
+                let n = u64::from_le_bytes([lb[0], lb[1], lb[2], lb[3], lb[4], lb[5], lb[6], lb[7]]) as usize;
+                let b = read_exact(&mut pos, n)?;
+                stack.push(PickleVal::Bytes(b.to_vec()));
+            }
+            b'U' => { // SHORT_BINSTRING
+                let n = read_exact(&mut pos, 1)?[0] as usize;
+                let b = read_exact(&mut pos, n)?;
+                let s: String = b.iter().map(|&c| c as char).collect();
+                stack.push(PickleVal::Str(s));
+            }
+            b'T' => { // BINSTRING
+                let lb = read_exact(&mut pos, 4)?;
+                let n = i32::from_le_bytes([lb[0], lb[1], lb[2], lb[3]]).max(0) as usize;
+                let b = read_exact(&mut pos, n)?;
+                let s: String = b.iter().map(|&c| c as char).collect();
+                stack.push(PickleVal::Str(s));
+            }
+            b'S' => { // STRING
+                let line = String::from_utf8_lossy(parse_pickle_line(data, &mut pos)?);
+                let s = line.trim().trim_matches('\'').trim_matches('"').to_string();
+                stack.push(PickleVal::Str(s));
+            }
+            0x94 => { // MEMOIZE
+                if let Some(top) = stack.last().cloned() {
+                    memo.insert(memo.len() as u64, top);
+                }
+            }
+            b'q' => { // BINPUT
+                let id = read_exact(&mut pos, 1)?[0] as u64;
+                if let Some(top) = stack.last().cloned() { memo.insert(id, top); }
+            }
+            b'r' => { // LONG_BINPUT
+                let lb = read_exact(&mut pos, 4)?;
+                let id = u32::from_le_bytes([lb[0], lb[1], lb[2], lb[3]]) as u64;
+                if let Some(top) = stack.last().cloned() { memo.insert(id, top); }
+            }
+            b'h' => { // BINGET
+                let id = read_exact(&mut pos, 1)?[0] as u64;
+                let v = memo.get(&id).cloned().ok_or("BINGET missing memo")?;
+                stack.push(v);
+            }
+            b'j' => { // LONG_BINGET
+                let lb = read_exact(&mut pos, 4)?;
+                let id = u32::from_le_bytes([lb[0], lb[1], lb[2], lb[3]]) as u64;
+                let v = memo.get(&id).cloned().ok_or("LONG_BINGET missing memo")?;
+                stack.push(v);
+            }
+            b'p' => { // PUT
+                let line = String::from_utf8_lossy(parse_pickle_line(data, &mut pos)?);
+                let id = line.trim().parse::<u64>().unwrap_or(0);
+                if let Some(top) = stack.last().cloned() { memo.insert(id, top); }
+            }
+            b'g' => { // GET
+                let line = String::from_utf8_lossy(parse_pickle_line(data, &mut pos)?);
+                let id = line.trim().parse::<u64>().unwrap_or(0);
+                let v = memo.get(&id).cloned().ok_or("GET missing memo")?;
+                stack.push(v);
+            }
+            b'0' => { let _ = stack.pop(); } // POP
+            b'1' => { let _ = pop_mark(&mut stack)?; } // POP_MARK
+            b'2' => { if let Some(top) = stack.last().cloned() { stack.push(top); } } // DUP
+            // Explicitly block all executable / unsafe opcodes
+            b'c' | 0x93 | b'R' | 0x81 | 0x92 | b'b' | b'i' | b'o' | b'P' | b'Q' | 0x82 | 0x83 | 0x84 => {
+                return Err(format!("Unsafe pickle opcode rejected: 0x{op:02X}"));
+            }
+            _ => {
+                return Err(format!("Unsupported pickle opcode: 0x{op:02X}"));
+            }
+        }
+    }
+    Err("Pickle stream missing STOP opcode".to_string())
+}
+
+fn extract_renpy_rpa_native(
     rpa_path: &Path,
     out_dir: &Path,
 ) -> (Vec<StudioTextEntry>, Vec<StudioTextureEntry>, Option<String>) {
-    let py = r#"
-import sys, json, zlib, pickle, re, os
-src, out_dir = sys.argv[1], sys.argv[2]
-res = {"texts": [], "textures": [], "info": ""}
-try:
-    with open(src, "rb") as f:
-        hdr = f.readline().decode("ascii", "ignore").strip()
-        parts = hdr.split()
-        if hdr.startswith("RPA-3.0") and len(parts) >= 3:
-            off = int(parts[1], 16)
-            key = int(parts[2], 16)
-        elif hdr.startswith("RPA-2.0") and len(parts) >= 2:
-            off = int(parts[1], 16)
-            key = 0
-        else:
-            print(json.dumps(res)); sys.exit(0)
-        f.seek(off)
-        idx = pickle.loads(zlib.decompress(f.read()), encoding="latin1")
-        re_say = re.compile(r'^\s*(?:([A-Za-z0-9_]+)\s+)?"((?:\\.|[^"\\])+)"\s*$')
-        res["info"] = f"Ren'Py RPA ({len(idx)} files)"
-        for name, entries in list(idx.items())[:250]:
-            low = name.lower()
-            foff, flen = entries[0][0] ^ key, entries[0][1] ^ key
-            if low.endswith(".rpy") and len(res["texts"]) < 600 and flen < 2*1024*1024:
-                f.seek(foff)
-                data = f.read(flen).decode("utf-8", "ignore")
-                for li, line in enumerate(data.splitlines(), 1):
-                    m = re_say.match(line)
-                    if m and len(m.group(2)) >= 2:
-                        res["texts"].append({"file": name, "loc": f"L{li}:{m.group(1) or 'DIALOG'}", "text": m.group(2)})
-                        if len(res["texts"]) >= 600: break
-            elif low.endswith(".png") and len(res["textures"]) < 24 and flen < 4*1024*1024:
-                f.seek(foff)
-                raw = f.read(flen)
-                safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in os.path.basename(name))[:40]
-                fp = os.path.join(out_dir, f"rpa_{len(res['textures']):02d}_{safe}.png")
-                with open(fp, "wb") as wf: wf.write(raw)
-                res["textures"].append({"name": os.path.basename(name), "path": fp})
-except Exception as e:
-    res["info"] = f"RPA error: {e}"
-print(json.dumps(res, ensure_ascii=False))
-"#;
-    let mut cmd = std::process::Command::new(python_exe);
-    cmd.arg("-c").arg(py).arg(rpa_path).arg(out_dir);
-    configure_silent_std_command(&mut cmd);
-    let Ok(out) = cmd.output() else { return (Vec::new(), Vec::new(), None) };
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
-    let Ok(v) = serde_json::from_str::<Value>(line) else { return (Vec::new(), Vec::new(), None) };
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+    let Ok(file) = fs::File::open(rpa_path) else {
+        return (Vec::new(), Vec::new(), None);
+    };
+    let mut reader = BufReader::new(file);
+    let mut hdr = String::new();
+    if reader.read_line(&mut hdr).is_err() {
+        return (Vec::new(), Vec::new(), None);
+    }
+    let hdr_t = hdr.trim();
+    let parts: Vec<&str> = hdr_t.split_whitespace().collect();
+    let (idx_off, key): (u64, u64) = if hdr_t.starts_with("RPA-3.0") && parts.len() >= 3 {
+        let Ok(o) = u64::from_str_radix(parts[1], 16) else { return (Vec::new(), Vec::new(), None) };
+        let Ok(k) = u64::from_str_radix(parts[2], 16) else { return (Vec::new(), Vec::new(), None) };
+        (o, k)
+    } else if hdr_t.starts_with("RPA-2.0") && parts.len() >= 2 {
+        let Ok(o) = u64::from_str_radix(parts[1], 16) else { return (Vec::new(), Vec::new(), None) };
+        (o, 0)
+    } else {
+        return (Vec::new(), Vec::new(), None);
+    };
+
+    if reader.seek(SeekFrom::Start(idx_off)).is_err() {
+        return (Vec::new(), Vec::new(), Some("RPA error: invalid index offset".to_string()));
+    }
+    let mut zbytes = Vec::new();
+    if reader.by_ref().take(32 * 1024 * 1024).read_to_end(&mut zbytes).is_err() {
+        return (Vec::new(), Vec::new(), Some("RPA error: failed reading index".to_string()));
+    }
+    let mut dec = flate2::read::ZlibDecoder::new(zbytes.as_slice());
+    let mut raw_pickle = Vec::new();
+    if dec.by_ref().take(64 * 1024 * 1024).read_to_end(&mut raw_pickle).is_err() {
+        return (Vec::new(), Vec::new(), Some("RPA error: zlib decompress failed".to_string()));
+    }
+    let parsed = match safe_decode_pickle_data(&raw_pickle) {
+        Ok(v) => v,
+        Err(e) => return (Vec::new(), Vec::new(), Some(format!("RPA error: {e}"))),
+    };
+    let PickleVal::Dict(entries_map) = parsed else {
+        return (Vec::new(), Vec::new(), Some("RPA error: index root is not dict".to_string()));
+    };
+
+    static RE_SAY: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re_say = RE_SAY.get_or_init(|| {
+        Regex::new(r#"^\s*(?:([A-Za-z0-9_]+)\s+)?"((?:\\.|[^"\\])+)"\s*$"#).expect("rpa regex")
+    });
+
     let mut texts = Vec::new();
     let mut textures = Vec::new();
-    if let Some(arr) = v.get("texts").and_then(|x| x.as_array()) {
-        for (i, it) in arr.iter().enumerate() {
-            let f = it.get("file").and_then(|x| x.as_str()).unwrap_or("rpa");
-            let loc = it.get("loc").and_then(|x| x.as_str()).unwrap_or("");
-            let tx = it.get("text").and_then(|x| x.as_str()).unwrap_or("");
-            texts.push(StudioTextEntry {
-                id: format!("rpa_{:05}", i + 1),
-                index: i + 1,
-                source_file: f.to_string(),
-                location: loc.to_string(),
-                encoding: "UTF-8".to_string(),
-                offset: None,
-                max_bytes: None,
-                original: tx.to_string(),
-                translation: String::new(),
-                context: "RenPy-RPA".to_string(),
-                status: "untranslated".to_string(),
-                warnings: Vec::new(),
-                byte_len: 0,
-                pointer_offset: None,
-                pointer_width: None,
-                pointer_base: None,
-                pointer_be: false,
-                container_path: None,
-                review_state: String::new(),
-            });
+    let info = format!("Ren'Py RPA ({} files)", entries_map.len());
+    let _ = fs::create_dir_all(out_dir);
+
+    for (k_val, v_val) in entries_map.iter().take(250) {
+        let Some(name) = pickle_val_to_string(k_val) else { continue };
+        let list_items = match v_val {
+            PickleVal::List(l) => l.as_slice(),
+            PickleVal::Tuple(t) => t.as_slice(),
+            _ => continue,
+        };
+        let Some(first_entry) = list_items.first() else { continue };
+        let tup = match first_entry {
+            PickleVal::Tuple(t) => t.as_slice(),
+            PickleVal::List(l) => l.as_slice(),
+            _ => continue,
+        };
+        if tup.len() < 2 {
+            continue;
+        }
+        let Some(off_enc) = pickle_val_to_u64(&tup[0]) else { continue };
+        let Some(len_enc) = pickle_val_to_u64(&tup[1]) else { continue };
+        let prefix: &[u8] = if tup.len() >= 3 {
+            match &tup[2] {
+                PickleVal::Bytes(b) => b.as_slice(),
+                PickleVal::Str(s) => s.as_bytes(),
+                _ => &[],
+            }
+        } else {
+            &[]
+        };
+        let foff = off_enc ^ key;
+        let flen = len_enc ^ key;
+        let low = name.to_ascii_lowercase();
+
+        if low.ends_with(".rpy") && texts.len() < 600 && flen < 2 * 1024 * 1024 {
+            if reader.seek(SeekFrom::Start(foff)).is_ok() {
+                let mut raw = prefix.to_vec();
+                let _ = reader.by_ref().take(flen).read_to_end(&mut raw);
+                let txt_data = String::from_utf8_lossy(&raw);
+                for (li, line) in txt_data.lines().enumerate() {
+                    if let Some(cap) = re_say.captures(line) {
+                        let tx = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+                        if tx.len() >= 2 {
+                            let spk = cap.get(1).map(|m| m.as_str()).unwrap_or("DIALOG");
+                            texts.push(StudioTextEntry {
+                                id: format!("rpa_{:05}", texts.len() + 1),
+                                index: texts.len() + 1,
+                                source_file: name.clone(),
+                                location: format!("L{}:{spk}", li + 1),
+                                encoding: "UTF-8".to_string(),
+                                offset: None,
+                                max_bytes: None,
+                                original: tx.to_string(),
+                                translation: String::new(),
+                                context: "RenPy-RPA".to_string(),
+                                status: "untranslated".to_string(),
+                                warnings: Vec::new(),
+                                byte_len: 0,
+                                pointer_offset: None,
+                                pointer_width: None,
+                                pointer_base: None,
+                                pointer_be: false,
+                                container_path: None,
+                                review_state: String::new(),
+                            });
+                            if texts.len() >= 600 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if low.ends_with(".png") && textures.len() < 24 && flen < 4 * 1024 * 1024 {
+            if reader.seek(SeekFrom::Start(foff)).is_ok() {
+                let mut raw = prefix.to_vec();
+                let _ = reader.by_ref().take(flen).read_to_end(&mut raw);
+                let base_name = Path::new(&name)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("tex.png");
+                let safe_stem: String = base_name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                    .take(40)
+                    .collect();
+                let fp = out_dir.join(format!("rpa_{:02}_{safe_stem}.png", textures.len()));
+                if fs::write(&fp, &raw).is_ok() {
+                    let (w, h) = image::image_dimensions(&fp).unwrap_or((0, 0));
+                    textures.push(StudioTextureEntry {
+                        id: format!("rpatx_{:03}", textures.len() + 1),
+                        name: base_name.to_string(),
+                        source_file: base_name.to_string(),
+                        format: "png".to_string(),
+                        rom_offset: None,
+                        rom_byte_len: None,
+                        width: w,
+                        height: h,
+                        original_png_path: fp.to_string_lossy().to_string(),
+                        edited_png_path: None,
+                        original_url: None,
+                        edited_url: None,
+                        is_modified: false,
+                    });
+                }
+            }
         }
     }
-    if let Some(arr) = v.get("textures").and_then(|x| x.as_array()) {
-        for (i, it) in arr.iter().enumerate() {
-            let nm = it.get("name").and_then(|x| x.as_str()).unwrap_or("tex");
-            let fp = it.get("path").and_then(|x| x.as_str()).unwrap_or("");
-            let (w, h) = image::image_dimensions(fp).unwrap_or((0, 0));
-            textures.push(StudioTextureEntry {
-                id: format!("rpatx_{:03}", i + 1),
-                name: nm.to_string(),
-                source_file: nm.to_string(),
-                format: "png".to_string(),
-                rom_offset: None,
-                rom_byte_len: None,
-                width: w,
-                height: h,
-                original_png_path: fp.to_string(),
-                edited_png_path: None,
-                original_url: None,
-                edited_url: None,
-                is_modified: false,
-            });
-        }
-    }
-    let info = v.get("info").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
-    (texts, textures, info)
+
+    (texts, textures, Some(info))
 }
 
 fn extract_rgss_marshal_py(python_exe: &str, rgss_path: &Path) -> (Vec<StudioTextEntry>, Option<String>) {
@@ -4269,7 +4801,7 @@ pub fn audit_archive_payload(
 
     for (idx, _tier, _sz, name) in bin_cands.into_iter().take(8) {
         let Ok(mut entry) = zip.by_index(idx) else { continue };
-        let safe = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let safe = sanitize_archive_filename(&name);
         let dest = qa_dir.join(&safe);
         if let Ok(mut out_f) = fs::File::create(&dest) {
             if std::io::copy(&mut entry, &mut out_f).is_ok() {
@@ -4323,7 +4855,7 @@ pub fn audit_archive_payload(
 
     for (idx, _tier, _sz, name) in txt_cands.into_iter().take(16) {
         let Ok(mut entry) = zip.by_index(idx) else { continue };
-        let safe = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let safe = sanitize_archive_filename(&name);
         let dest = qa_dir.join(&safe);
         if let Ok(mut out_f) = fs::File::create(&dest) {
             if std::io::copy(&mut entry, &mut out_f).is_ok() {
@@ -4607,7 +5139,7 @@ fn extract_and_analyze_archive(
                         continue;
                     }
                     let Ok(mut entry) = zip.by_index(idx) else { continue };
-                    let safe = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+                    let safe = sanitize_archive_filename(&name);
                     let dest = unpack_dir.join(&safe);
                     if let Ok(mut out_f) = fs::File::create(&dest) {
                         if std::io::copy(&mut entry, &mut out_f).is_ok() {
@@ -4668,8 +5200,7 @@ fn extract_and_analyze_archive(
         }
     } else {
         // Silent 7z.exe for 7z/rar archives
-        let sz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
-        if sz.is_file() {
+        if let Some(sz) = resolve_external_tool("7z.exe") {
             let mut cmd = std::process::Command::new(sz);
             cmd.args(["l", "-slt"]).arg(archive_path);
             configure_silent_std_command(&mut cmd);
@@ -4867,6 +5398,68 @@ mod tests {
         validate_text_entry(&mut ejp, None);
         assert_eq!(ejp.status, "translated");
         assert!(!ejp.warnings.iter().any(|w| w.contains("Слишком длинный перевод")));
+    }
+
+    #[test]
+    fn sanitize_archive_filename_blocks_traversal_and_dos_names() {
+        assert!(!sanitize_archive_filename("..").contains(".."));
+        assert!(!sanitize_archive_filename(".").eq("."));
+        assert!(sanitize_archive_filename("CON.txt").starts_with('_'));
+        assert!(sanitize_archive_filename("nul").starts_with('_'));
+        assert_ne!(sanitize_archive_filename("a/b.txt"), sanitize_archive_filename("a_b.txt"));
+        let long_name = format!("{}.txt", "x".repeat(240));
+        let cleaned = sanitize_archive_filename(&long_name);
+        assert!(cleaned.len() < 150 && cleaned.ends_with(".txt"));
+        assert!(validate_relative_archive_member("../evil.txt").is_err());
+        assert!(validate_relative_archive_member("CON.txt").is_err());
+        assert!(validate_relative_archive_member("data/dialog.txt").is_ok());
+    }
+
+    #[test]
+    fn safe_rpa_parser_extracts_valid_and_rejects_malicious_pickle() {
+        use std::io::Write;
+        // Malicious GLOBAL + REDUCE payload must be rejected
+        let evil = b"\x80\x02cos\nsystem\n(S'echo pwn'\ntR.";
+        assert!(safe_decode_pickle_data(evil).is_err());
+
+        // Synthetic RPA-3.0 containing script.rpy
+        let script = b"e \"Hello traveler!\"\n";
+        let key: u64 = 0x1234_5678;
+        let header = "RPA-3.0 0000000000000000 12345678\n";
+        let foff = header.len() as u64;
+        let flen = script.len() as u64;
+        let idx_off = foff + flen;
+        let header_final = format!("RPA-3.0 {idx_off:016x} {key:08x}\n");
+        assert_eq!(header_final.len(), header.len());
+
+        // Pickle protocol 2: {"script.rpy": [(foff ^ key, flen ^ key, b"")]}
+        let mut pkl = vec![0x80, 0x02, b'}', 0x8C, 10];
+        pkl.extend_from_slice(b"script.rpy");
+        pkl.push(b']');
+        pkl.push(b'J'); pkl.extend_from_slice(&((foff ^ key) as i32).to_le_bytes());
+        pkl.push(b'J'); pkl.extend_from_slice(&((flen ^ key) as i32).to_le_bytes());
+        pkl.push(0x87); // wait: TUPLE3 needs 3 items -> push empty bytes first
+        pkl.pop();
+        pkl.extend_from_slice(&[b'C', 0, 0x87, b'a', b's', b'.']);
+
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&pkl).expect("zlib write");
+        let z = enc.finish().expect("zlib finish");
+
+        let dir = std::env::temp_dir().join(format!("stga_rpa_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let rpa = dir.join("test.rpa");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(header_final.as_bytes());
+        raw.extend_from_slice(script);
+        raw.extend_from_slice(&z);
+        fs::write(&rpa, raw).expect("write rpa");
+
+        let (texts, _textures, info) = extract_renpy_rpa_native(&rpa, &dir);
+        assert!(info.unwrap_or_default().contains("1 files"));
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].original, "Hello traveler!");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

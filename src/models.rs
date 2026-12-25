@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_RULES_VERSION: u32 = 3059;
+pub const CURRENT_RULES_VERSION: u32 = 3400;
 pub const APP_NAME: &str = "STORM TRANSLATE GAMES AGENT";
 pub const SHORT_BRAND: &str = "STORM TG AGENT";
 
@@ -35,19 +35,32 @@ pub struct AppSettings {
     pub translator_custom_prompt: String,
     #[serde(default = "default_true")]
     pub translator_use_tm: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_modal_w")]
+    pub settings_modal_w: u32,
+    #[serde(default = "default_modal_h")]
+    pub settings_modal_h: u32,
 }
+
+fn default_modal_w() -> u32 { 920 }
+fn default_modal_h() -> u32 { 748 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "midnight".to_string(),
             accent: "#8B5CF6".to_string(),
-            font: "Inter".to_string(),
+            font: "Century Gothic".to_string(),
             scale: "auto".to_string(),
-            language: detect_os_language(),
+            language: "auto".to_string(),
             app_mode: "qa".to_string(),
             always_on_top: false,
-            target_level: "Q10".to_string(),
+            target_level: "Q16".to_string(),
             all_files: true,
             run_beyond_rules: true,
             run_spec_free_python_visual: true,
@@ -66,35 +79,12 @@ impl Default for AppSettings {
             translator_respect_bytes: true,
             translator_custom_prompt: String::new(),
             translator_use_tm: true,
+            close_to_tray: true,
+            auto_check_updates: true,
+            sidebar_collapsed: false,
+            settings_modal_w: 920,
+            settings_modal_h: 748,
         }
-    }
-}
-
-pub fn detect_os_language() -> String {
-    #[cfg(target_os = "windows")]
-    unsafe {
-        use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-        let lang_id = GetUserDefaultUILanguage();
-        let primary = lang_id & 0x03FF;
-        return match primary {
-            0x19 => "ru",
-            0x07 => "de",
-            0x0C => "fr",
-            0x0A => "es",
-            0x10 => "it",
-            0x16 => "pt",
-            0x04 => "zh",
-            0x11 => "ja",
-            0x12 => "ko",
-            0x39 => "hi",
-            0x09 => "en",
-            _ => "ru",
-        }
-        .to_string();
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        "ru".to_string()
     }
 }
 
@@ -132,14 +122,27 @@ pub struct GateMeta {
 
 pub const ALL_GATES: &[GateMeta] = &[
     GateMeta { id: "G-RULES", name_ru: "Целостность правил", name_en: "Rules integrity", min_level: "Q1", tool: "storm_rules.py", primary_dim: "14_build_binary_hygiene" },
-    GateMeta { id: "G-TEXT", name_ru: "Линтер текста (174)", name_en: "Text linter (174)", min_level: "Q1", tool: "storm_lqa_linter.py", primary_dim: "01_text_grammar_style" },
+    GateMeta { id: "G-TEXT", name_ru: "Линтер текста (222)", name_en: "Text linter (222)", min_level: "Q1", tool: "storm_lqa_linter.py", primary_dim: "01_text_grammar_style" },
+    GateMeta { id: "G-ZERO-OCCLUSION", name_ru: "Нулевое перекрытие RGBA", name_en: "Zero occlusion RGBA", min_level: "Q1", tool: "storm_zero_occlusion_linter.py", primary_dim: "33_zero_occlusion_rgba_and_vlm_guard" },
+    GateMeta { id: "G-FIDELITY-LOCK", name_ru: "Fidelity Lock и style_dna", name_en: "Fidelity lock", min_level: "Q1", tool: "storm_fidelity_lock_linter.py", primary_dim: "34_visual_typographic_geometric_fidelity_lock" },
+    GateMeta { id: "G-SELECTION-HIGHLIGHT", name_ru: "Полное выделение меню", name_en: "Full selection highlight", min_level: "Q1", tool: "storm_selection_and_total_parity_linter.py", primary_dim: "36_full_selection_highlight_and_q13_ultimate" },
+    GateMeta { id: "G-ARTIST-PARITY", name_ru: "Паритет Художника (2px)", name_en: "Artist parity", min_level: "Q1", tool: "storm_artist_parity_linter.py", primary_dim: "37_artist_redraw_font_parity_and_art_director" },
+    GateMeta { id: "G-LINGUISTIC-LAYOUT", name_ru: "Лингво-разметка и ввод", name_en: "Linguistic layout QA", min_level: "Q1", tool: "storm_linguistic_layout_qa_agent.py", primary_dim: "38_cyrillic_anatomy_layout_flow_dual_input_and_engineering" },
+    GateMeta { id: "G-VIEWPORT-OVERFLOW", name_ru: "Границы вьюпорта и OCR", name_en: "Viewport overflow", min_level: "Q1", tool: "storm_viewport_overflow_linter.py", primary_dim: "39_viewport_overflow_pixel_budget_and_ocr_completeness" },
+    GateMeta { id: "G-CYRILLIC-METRICS", name_ru: "Метрики выносных зон", name_en: "Cyrillic descender metrics", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "40_cyrillic_metrics_and_extensions_lock" },
+    GateMeta { id: "G-ANTI-CONFUSABLE", name_ru: "Различимость глифов", name_en: "Anti-confusable glyphs", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "41_anti_confusable_glyph_distinguishability" },
+    GateMeta { id: "G-UI-LAYOUT-GEOMETRY", name_ru: "Единство шрифта и 0 коллизий", name_en: "UI layout geometry", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "42_menu_font_uniformity_widen_first_and_zero_collision" },
+    GateMeta { id: "G-CONTEXT-GRAMMAR", name_ru: "Контекст UI, род и падежи", name_en: "Context and grammar", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "43_full_context_gender_grammar_and_q16_absolute" },
     GateMeta { id: "G-FONT", name_ru: "Шрифты и глифы", name_en: "Fonts and glyphs", min_level: "Q2", tool: "storm_font_auditor.py", primary_dim: "04_fonts_glyphs" },
     GateMeta { id: "G-TEXTURE", name_ru: "OCR текстур и HUD", name_en: "Texture OCR and HUD", min_level: "Q2", tool: "storm_texture_ocr_scanner.py", primary_dim: "06_textures_ui_hud" },
     GateMeta { id: "G-LOGO", name_ru: "Логотипы и паритет", name_en: "Logos and parity", min_level: "Q2", tool: "storm_logo_registry.py", primary_dim: "07_logos_palettes_previews" },
     GateMeta { id: "G-PALETTE", name_ru: "Палитры 1G", name_en: "1G palettes", min_level: "Q2", tool: "storm_dual_quality_gate.py", primary_dim: "07_logos_palettes_previews" },
     GateMeta { id: "G-ART-PRESERVATION", name_ru: "Защита фона и арта", name_en: "Art preservation", min_level: "Q2", tool: "storm_grandmaster_auditors.py", primary_dim: "21_art_preservation_ui_symmetry" },
+    GateMeta { id: "G-TOTAL-ASSET-PARITY", name_ru: "100% паритет ассетов", name_en: "Total asset parity", min_level: "Q2", tool: "storm_selection_and_total_parity_linter.py", primary_dim: "35_total_asset_parity_logo_texture_100pct" },
+    GateMeta { id: "G-SERIALIZATION", name_ru: "Ключи сериализации ПК", name_en: "PC serialization keys", min_level: "Q2", tool: "storm_pc_launcher_auditor.py", primary_dim: "31_serialization_keys_and_pc_resources" },
     GateMeta { id: "G-LIVEBOOT", name_ru: "Живой запуск", name_en: "Live boot", min_level: "Q3", tool: "storm_live_boot.py", primary_dim: "11_boot_load_fps" },
     GateMeta { id: "G-LAYOUT", name_ru: "Разметка скриншотов", name_en: "Screenshot layout", min_level: "Q3", tool: "storm_layout_auditor.py", primary_dim: "03_alignment_tables_fullwords" },
+    GateMeta { id: "G-DESKTOP-UI", name_ru: "Десктопный UI и WinForms", name_en: "Desktop UI bounds", min_level: "Q3", tool: "storm_pc_launcher_auditor.py", primary_dim: "32_desktop_ui_bounds_and_apex_loop" },
     GateMeta { id: "G-REGRESSION", name_ru: "Регрессия и baseline", name_en: "Regression baseline", min_level: "Q4", tool: "storm_regression_bench.py", primary_dim: "14_build_binary_hygiene" },
     GateMeta { id: "G-PREVIEW", name_ru: "Превью логотипа", name_en: "Logo preview", min_level: "Q4", tool: "storm_dual_quality_gate.py", primary_dim: "07_logos_palettes_previews" },
     GateMeta { id: "G-DOS-BOOK", name_ru: "DOS и PDF-книги", name_en: "DOS and books", min_level: "Q4", tool: "storm_dual_quality_gate.py", primary_dim: "14_build_binary_hygiene" },
@@ -159,39 +162,58 @@ pub const ALL_GATES: &[GateMeta] = &[
     GateMeta { id: "G-LEGEND", name_ru: "Сертификат Q9 Legend", name_en: "Legend Q9", min_level: "Q9", tool: "storm_ultra_auditors.py", primary_dim: "28_commercial_editorial_and_legend_q9" },
     GateMeta { id: "G-FIRST-PASS", name_ru: "Чертеж с 1-го раза", name_en: "First-pass blueprint", min_level: "Q10", tool: "storm_ultra_auditors.py", primary_dim: "29_first_pass_zero_defect_blueprint" },
     GateMeta { id: "G-ULTRA", name_ru: "Сертификат Q10 Ultra", name_en: "Ultra Q10", min_level: "Q10", tool: "storm_ultra_auditors.py", primary_dim: "30_ultra_q10_hardware_100pct_signoff" },
+    GateMeta { id: "G-APEX", name_ru: "Сертификат Q11 Apex", name_en: "Apex Q11", min_level: "Q11", tool: "storm_ultra_auditors.py", primary_dim: "32_desktop_ui_bounds_and_apex_loop" },
+    GateMeta { id: "G-PARAGON", name_ru: "Сертификат Q12 Paragon", name_en: "Paragon Q12", min_level: "Q12", tool: "storm_ultra_auditors.py", primary_dim: "34_visual_typographic_geometric_fidelity_lock" },
+    GateMeta { id: "G-ULTIMATE", name_ru: "Сертификат Q13 Ultimate", name_en: "Ultimate Q13", min_level: "Q13", tool: "storm_ultra_auditors.py", primary_dim: "36_full_selection_highlight_and_q13_ultimate" },
+    GateMeta { id: "G-SOVEREIGN", name_ru: "Сертификат Q14 Sovereign", name_en: "Sovereign Q14", min_level: "Q14", tool: "storm_ultra_auditors.py", primary_dim: "40_cyrillic_metrics_and_extensions_lock" },
+    GateMeta { id: "G-IMMORTAL", name_ru: "Сертификат Q15 Immortal", name_en: "Immortal Q15", min_level: "Q15", tool: "storm_ultra_auditors.py", primary_dim: "42_menu_font_uniformity_widen_first_and_zero_collision" },
+    GateMeta { id: "G-ABSOLUTE", name_ru: "Сертификат Q16 Absolute", name_en: "Absolute Q16", min_level: "Q16", tool: "storm_ultra_auditors.py", primary_dim: "43_full_context_gender_grammar_and_q16_absolute" },
 ];
 
 pub const ALL_DIMENSIONS: &[(&str, &str)] = &[
     ("01_text_grammar_style", "Текст, язык и глоссарий"),
-    ("02_wraps_hyphenation", "Переносы и висячие слова"),
-    ("03_alignment_tables_fullwords", "Выравнивание, таблицы и полные слова"),
-    ("04_fonts_glyphs", "Шрифты, глифы и атласы"),
-    ("05_subtitles_cutscenes_av", "Субтитры, заставки и озвучка"),
-    ("06_textures_ui_hud", "Текстуры, UI и HUD"),
+    ("02_wraps_hyphenation", "Переносы и разрывы строк"),
+    ("03_alignment_tables_fullwords", "Выравнивание, таблицы и полный вывод"),
+    ("04_fonts_glyphs", "Шрифты и глифы"),
+    ("05_subtitles_cutscenes_av", "Субтитры в роликах и A/V"),
+    ("06_textures_ui_hud", "Текстуры, HUD и интерфейс"),
     ("07_logos_palettes_previews", "Логотипы, палитры и превью"),
-    ("08_tutorial_screens", "Экраны обучения"),
-    ("09_vanilla_1g_bugfixes", "Исправление багов 1G"),
-    ("10_localization_runtime_bugs", "Ошибки локализации в рантайме"),
-    ("11_boot_load_fps", "Запуск, загрузка и FPS"),
+    ("08_tutorial_screens", "Экраны обучения и подсказок"),
+    ("09_vanilla_1g_bugfixes", "Оригинальные баги разработчиков 1G"),
+    ("10_localization_runtime_bugs", "Баги локализации и рантайма"),
+    ("11_boot_load_fps", "Загрузка игры и производительность"),
     ("12_playthrough_to_finale", "Прохождение до финала"),
-    ("13_all_files_coverage", "Охват всех файлов"),
-    ("14_build_binary_hygiene", "Гигиена сборки и бинарников"),
-    ("15_branding_input_keyboard", "Брендинг, ввод и раскладка"),
-    ("16_docs_sorting_multidisc_traceability", "Документация и трассируемость"),
-    ("17_binary_pointers_checksums_patches", "Указатели, суммы и патчи"),
-    ("18_typography_kerning_vwf_oam", "Кернинг, VWF и OAM"),
-    ("19_literary_register_plural_terminology", "Литературный стиль и термины"),
-    ("20_masterpiece_signoff_accessibility", "Доступность и приемка Q7"),
-    ("21_art_preservation_ui_symmetry", "Сохранение арта и симметрия UI"),
-    ("22_narrative_plot_lore_logic", "Сюжет, лор и логика"),
-    ("23_atmosphere_humor_references", "Атмосфера, юмор и отсылки"),
-    ("24_bugfix_1g_deep_and_grandmaster", "Глубокий аудит багов 1G и Q8"),
-    ("25_romhack_hardware_vwf_engineering", "Инженерия ромхакинга"),
-    ("26_primary_source_jp_and_polivanov", "Первоисточник JP и Поливанов"),
-    ("27_dynamic_russian_grammar_and_mqm", "Динамическая грамматика RU и MQM"),
-    ("28_commercial_editorial_and_legend_q9", "Коммерческая редактура Q9"),
-    ("29_first_pass_zero_defect_blueprint", "Чертеж 1-го прохода"),
-    ("30_ultra_q10_hardware_100pct_signoff", "Приемка Q10 Ultra"),
+    ("13_all_files_coverage", "Полный охват всех файлов проекта"),
+    ("14_build_binary_hygiene", "Сборка, бинарники и гигиена"),
+    ("15_branding_input_keyboard", "Брендинг STORM TEAM, раскладка А-Я+Ё и двуязычный ввод"),
+    ("16_docs_sorting_multidisc_traceability", "Документация, сортировка А-Я, мультидиски и трассировка блоков"),
+    ("17_binary_pointers_checksums_patches", "Бинарная целостность, ROM-суммы, указатели, опкоды и патчи"),
+    ("18_typography_kerning_vwf_oam", "Профессиональная типографика, оптический кернинг, VWF и OAM/VRAM"),
+    ("19_literary_register_plural_terminology", "Литературная редактура, регистр Ты/Вы, плюрализация и термины"),
+    ("20_masterpiece_signoff_accessibility", "Приемка Q7 Masterpiece, доступность UI/субтитров и 4-ролевой контроль"),
+    ("21_art_preservation_ui_symmetry", "Чистота фона без заплат, центровка иконок, стиль шрифта 1G и колонки цифр"),
+    ("22_narrative_plot_lore_logic", "Соответствие сюжету 1G, логика квестов, канон, хронология и диалоги"),
+    ("23_atmosphere_humor_references", "Атмосфера эпохи, юмор, игра слов, отсылки, характеры и живая речь"),
+    ("24_bugfix_1g_deep_and_grandmaster", "Глубокий поиск и фикс багов 1G, слепое тестирование и приемка Q8 Grandmaster"),
+    ("25_romhack_hardware_vwf_engineering", "Ромхакинг Шедевр/Chief-NET: аппаратные суммы, выравнивание CPU, VWF, DTE/MTE, .tbl и банки"),
+    ("26_primary_source_jp_and_polivanov", "Сверка с первоисточником 1G/JP, система Поливанова, регистры и снятие цензуры"),
+    ("27_dynamic_russian_grammar_and_mqm", "Динамические строки %s/%d (падежи, род, 1/2/5), Lotcheck/TRC и метрика MQM 2.0"),
+    ("28_commercial_editorial_and_legend_q9", "Многоэтапная редактура Snowball/Chief-NET, анти-DeJap, ложные друзья и приемка Q9 Legend"),
+    ("29_first_pass_zero_defect_blueprint", "8-опорный предпереводческий чертеж нулевого брака с 1-го прохода и сухой прогон вставки"),
+    ("30_ultra_q10_hardware_100pct_signoff", "Приемка Q10 Ultra: MQM=100.0 (0/0/0), 3 прохода на железе, 100% контента и 7-ролевой sign-off"),
+    ("31_serialization_keys_and_pc_resources", "Ключи сериализации XML/JSON/INI/.NET #US, BOM, локаль чисел и целостность ресурсов ПК"),
+    ("32_desktop_ui_bounds_and_apex_loop", "Геометрия WinForms/Win32/DPI, HTML/PNG-компаньоны, установщик, инспектор и приемка Q11 Apex"),
+    ("33_zero_occlusion_rgba_and_vlm_guard", "Нулевое перекрытие фона, RGBA-прозрачность и VLM-гейт (Block 134)"),
+    ("34_visual_typographic_geometric_fidelity_lock", "Визуальный, типографический и геометрический Fidelity Lock (Block 135, Q12 Paragon)"),
+    ("35_total_asset_parity_logo_texture_100pct", "100% паритет всех текстур, логотипов, вариантов и отказ от поблажек (Block 136)"),
+    ("36_full_selection_highlight_and_q13_ultimate", "Полное выделение локализованных пунктов меню и Q13 Ultimate (Block 137)"),
+    ("37_artist_redraw_font_parity_and_art_director", "Модуль-Художник, Шрифтовик (2px паритет), Арт-Директор и запрет процедурной сборки (Blocks 138-139)"),
+    ("38_cyrillic_anatomy_layout_flow_dual_input_and_engineering", "Анатомия кириллицы, кегль меню, переносы, столбцы, склонения, двойной ввод и багфиксы (Blocks 140-142)"),
+    ("39_viewport_overflow_pixel_budget_and_ocr_completeness", "Защита от выхода за край экрана, пиксельный бюджет и полнота OCR (Block 146)"),
+    ("40_cyrillic_metrics_and_extensions_lock", "Выносные зоны кириллицы (р/у/ф/д/ц/щ/б/ё/й) и пропорциональная ширина (ъ/ы/ю) (Block 147, K22)"),
+    ("41_anti_confusable_glyph_distinguishability", "Различимость сходных символов Э/З/3, Л/П/А, Д/А в обоих регистрах (Block 148, K23)"),
+    ("42_menu_font_uniformity_widen_first_and_zero_collision", "Единый шрифт меню/вкладок, расширение окон, 0 обрезки и 0 столкновений с виджетами (Block 149, K24)"),
+    ("43_full_context_gender_grammar_and_q16_absolute", "Контекст UI, род говорящего/адресата, 6 падежей, плюрализация, ты/вы и Q16 Absolute (Block 150, K25)"),
 ];
 
 pub const ALL_LEVELS: &[(&str, &str)] = &[
@@ -206,6 +228,12 @@ pub const ALL_LEVELS: &[(&str, &str)] = &[
     ("Q8", "Q8 Grandmaster"),
     ("Q9", "Q9 Legend"),
     ("Q10", "Q10 Ultra"),
+    ("Q11", "Q11 Apex"),
+    ("Q12", "Q12 Paragon"),
+    ("Q13", "Q13 Ultimate"),
+    ("Q14", "Q14 Sovereign"),
+    ("Q15", "Q15 Immortal"),
+    ("Q16", "Q16 Absolute"),
 ];
 
 pub fn find_gate_meta(id: &str) -> Option<&'static GateMeta> {
@@ -977,6 +1005,39 @@ pub struct AppStatePayload {
     pub all_levels: Vec<LevelMetaView>,
     #[serde(default)]
     pub batch_dossiers: Vec<BatchEntry>,
+    #[serde(default)]
+    pub os_language: String,
+    #[serde(default)]
+    pub is_portable: bool,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub update_info: Option<UpdateInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub title: String,
+    pub notes: String,
+    pub download_url: String,
+    pub source: String,
+    pub asset_name: String,
+    pub checked_at: String,
+    pub published_at: String,
+    pub asset_size: u64,
+    pub release_url: String,
+    pub sgw_download_url: String,
+    pub sgw_asset_name: String,
+    pub sgw_asset_size: u64,
+    pub sgw_release_url: String,
+    pub github_download_url: String,
+    pub github_asset_name: String,
+    pub github_asset_size: u64,
+    pub github_release_url: String,
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1006,6 +1067,16 @@ pub enum UserEvent {
     EvalJs(String),
     UpdateTrayTheme,
     TaskbarTooltip(String),
+    CheckUpdates(bool),
+    UpdateCheckDone {
+        info: Box<UpdateInfo>,
+        manual: bool,
+    },
+    UpdateProgress {
+        downloaded: u64,
+        total: u64,
+        pct: u8,
+    },
     Ipc(String),
 }
 
@@ -1047,67 +1118,67 @@ pub fn parse_hex_colorref(hex: &str) -> Option<u32> {
 pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
     let border = parse_hex_colorref(accent).unwrap_or(0x00F65C8B);
     match theme {
+        "day" => TrayThemeColors {
+            bg: 0x00FAF7F5,
+            border,
+            hover: 0x00F3E8E2,
+            text: 0x002B1E1A,
+            muted: 0x008A736A,
+        },
         "night" => TrayThemeColors {
             bg: 0x001D130F,
             border,
-            hover: 0x004A3025,
+            hover: 0x0036241D,
             text: 0x00FAF2EE,
-            muted: 0x00C2A79A,
+            muted: 0x00A89990,
         },
         "dark" => TrayThemeColors {
-            bg: 0x00161414,
+            bg: 0x00181818,
             border,
-            hover: 0x00342D2D,
-            text: 0x00F6F4F4,
-            muted: 0x00AAA1A1,
-        },
-        "day" => TrayThemeColors {
-            bg: 0x00FBF7F5,
-            border,
-            hover: 0x00EBE0D8,
-            text: 0x002B1E1A,
-            muted: 0x007A645A,
+            hover: 0x002C2C2C,
+            text: 0x00F5F5F5,
+            muted: 0x00A0A0A0,
         },
         "fantasy" => TrayThemeColors {
-            bg: 0x0024121B,
+            bg: 0x001E1624,
             border,
-            hover: 0x0053283D,
-            text: 0x00FFF4FD,
-            muted: 0x00DEB4CD,
+            hover: 0x00372844,
+            text: 0x00F6EEFF,
+            muted: 0x00B8A5D0,
         },
         "cyberpunk" => TrayThemeColors {
-            bg: 0x001A0A0E,
+            bg: 0x001A0C12,
             border,
-            hover: 0x0047182A,
-            text: 0x00FCFAF8,
-            muted: 0x00FDC593,
+            hover: 0x00351626,
+            text: 0x00F9FAFF,
+            muted: 0x009EC5D6,
         },
         "warhammer" => TrayThemeColors {
-            bg: 0x00141415,
+            bg: 0x00141419,
             border,
-            hover: 0x002C2F36,
-            text: 0x00DBEAF3,
-            muted: 0x0092A7B5,
+            hover: 0x002B2834,
+            text: 0x00EAE2D4,
+            muted: 0x00A29886,
         },
         "elemental" => TrayThemeColors {
-            bg: 0x001C180D,
+            bg: 0x001E170F,
             border,
-            hover: 0x0044391D,
-            text: 0x00FDFAEF,
-            muted: 0x00CCC094,
+            hover: 0x00382C1D,
+            text: 0x00F2FAFF,
+            muted: 0x009BB8C9,
         },
         "storm" => TrayThemeColors {
-            bg: 0x0029160F,
+            bg: 0x00281511,
             border,
-            hover: 0x005E3322,
+            hover: 0x00442620,
             text: 0x00FFF5F1,
             muted: 0x00DBB09C,
         },
         _ => TrayThemeColors {
-            bg: 0x00261014,
+            bg: 0x00180B0D,
             border,
-            hover: 0x0052262E,
-            text: 0x00FFFFFF,
+            hover: 0x003A2026,
+            text: 0x00FCFAF8,
             muted: 0x00D8A9B5,
         },
     }
@@ -1172,10 +1243,10 @@ mod tests {
 
     #[test]
     fn gate_and_dimension_registries_complete() {
-        assert_eq!(ALL_GATES.len(), 28);
-        assert_eq!(ALL_DIMENSIONS.len(), 30);
-        assert_eq!(ALL_LEVELS.len(), 11);
-        assert!(find_gate_meta("G-ULTRA").is_some());
+        assert_eq!(ALL_GATES.len(), 47);
+        assert_eq!(ALL_DIMENSIONS.len(), 43);
+        assert_eq!(ALL_LEVELS.len(), 17);
+        assert!(find_gate_meta("G-ABSOLUTE").is_some());
         assert!(find_gate_meta("g-rules").is_some());
         for g in ALL_GATES {
             assert!(

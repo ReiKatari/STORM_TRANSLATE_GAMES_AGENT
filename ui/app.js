@@ -8,7 +8,34 @@
     "#8B5CF6", "#06B6D4", "#3B82F6", "#6366F1", "#14B8A6", "#10B981",
     "#84CC16", "#F59E0B", "#F97316", "#EF4444", "#F43F5E", "#EC4899", "#E2E8F0",
   ];
-  const QUICK_LEVELS = ["Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10"];
+  const QUICK_LEVELS = ["Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15", "Q16"];
+  const FONTS = [
+    ["Century Gothic", "Century Gothic", '"Century Gothic", "Trebuchet MS", sans-serif'],
+    ["Inter", "Inter Variable", '"Inter", "Segoe UI", system-ui, sans-serif'],
+    ["Plus Jakarta Sans", "Plus Jakarta Sans", '"Plus Jakarta Sans", "Bahnschrift", "Segoe UI", sans-serif'],
+    ["Geist", "Geist Sans", '"Geist", "Calibri", "Segoe UI", sans-serif'],
+    ["Manrope", "Manrope", '"Manrope", "Corbel", "Segoe UI", sans-serif'],
+    ["Outfit", "Outfit", '"Outfit", "Candara", "Segoe UI", sans-serif'],
+    ["Montserrat", "Montserrat", '"Montserrat", "Trebuchet MS", "Segoe UI", sans-serif'],
+    ["Rubik", "Rubik", '"Rubik", "Verdana", "Segoe UI", sans-serif'],
+    ["Rajdhani", "Rajdhani", '"Rajdhani", "Franklin Gothic Medium", "Segoe UI", sans-serif'],
+    ["JetBrains Mono", "JetBrains Mono", '"JetBrains Mono", "Consolas", monospace'],
+    ["Cascadia Code", "Cascadia Code", '"Cascadia Code", "Cascadia Mono", "Courier New", monospace'],
+  ];
+  const THEME_PREV = {
+    midnight: ["#0d0b18", "#141026", "#f8fafc", "#b5a9d8"],
+    night: ["#040508", "#0a0d14", "#eef2fa", "#9aa7c2"],
+    dark: ["#111318", "#191c22", "#f4f4f6", "#a1a7b3"],
+    day: ["#f4f6fb", "#e9eef7", "#111827", "#4b5565"],
+    fantasy: ["#0e1324", "#1a1530", "#fef9c3", "#cbb8de"],
+    cyberpunk: ["#0b0a10", "#151026", "#f8fafc", "#7dd3fc"],
+    warhammer: ["#0c0a08", "#191410", "#fef3c7", "#bda98c"],
+    elemental: ["#091318", "#102028", "#effafd", "#8fc1cf"],
+    storm: ["#070b1a", "#101936", "#f1f5ff", "#9eb4e4"],
+  };
+  let guideStepIdx = 0;
+  let activeUpdateInfo = null;
+  let selectedUpdateMirror = "storm";
   const PAGE_SIZE = 80;
 
   let appState = null;
@@ -210,7 +237,7 @@
   }
 
   function esc(s) {
-    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function renderOrigWithCtrlTokens(raw) {
@@ -228,18 +255,60 @@
     return `${parseInt(c.slice(0, 2), 16)}, ${parseInt(c.slice(2, 4), 16)}, ${parseInt(c.slice(4, 6), 16)}`;
   }
 
+  function detectOsLangFromState() {
+    const osLang = (appState && appState.os_language) || (navigator.language || "en");
+    const norm = String(osLang).toLowerCase();
+    if (norm.startsWith("pt")) return "pt-BR";
+    if (norm.startsWith("zh")) return "zh";
+    const two = norm.slice(0, 2);
+    if (window.STORM_I18N && window.STORM_I18N[two]) return two;
+    return "en";
+  }
+
+  function effectiveLang() {
+    const raw = (appState && appState.settings && appState.settings.language) || "auto";
+    if (raw === "auto") return detectOsLangFromState();
+    return (window.STORM_I18N && window.STORM_I18N[raw]) ? raw : "en";
+  }
+
   function tr(key) {
-    const lang = (appState && appState.settings && appState.settings.language) || "ru";
-    const dict = (window.STORM_I18N && window.STORM_I18N[lang]) || window.STORM_I18N.ru || {};
-    return dict[key] || (window.STORM_I18N.ru && window.STORM_I18N.ru[key]) || key;
+    const lang = effectiveLang();
+    const dict = (window.STORM_I18N && window.STORM_I18N[lang]) || (window.STORM_I18N && window.STORM_I18N.en) || {};
+    return dict[key] || (window.STORM_I18N && window.STORM_I18N.en && window.STORM_I18N.en[key]) || key;
+  }
+
+  function populateLanguageSelect() {
+    const sel = document.getElementById("setLang");
+    if (!sel) return;
+    const langs = window.STORM_LANGS || [];
+    const autoBase = tr("lang_auto_os");
+    const osCode = detectOsLangFromState();
+    const osPack = langs.find((lp) => lp.code === osCode);
+    const autoLabel = osPack ? `${autoBase} - ${osPack.endonym}` : autoBase;
+    const opts = [`<option value="auto">${esc(autoLabel)}</option>`].concat(
+      langs.map((lp) => `<option value="${esc(lp.code)}">${esc(lp.endonym)}</option>`)
+    );
+    sel.innerHTML = opts.join("");
+  }
+
+  function fontStackFor(id) {
+    const found = FONTS.find((f) => f[0] === id);
+    return found ? found[2] : FONTS[0][2];
   }
 
   function applyThemeAndI18n(settings) {
     if (!settings) return;
-    document.body.className = `theme-${settings.theme || "midnight"}`;
-    document.documentElement.style.setProperty("--accent", settings.accent || "#8B5CF6");
-    document.documentElement.style.setProperty("--accent-rgb", hexToRgb(settings.accent || "#8B5CF6"));
-    document.documentElement.style.setProperty("--font-family", `"${settings.font || "Inter"}", "Segoe UI", system-ui, sans-serif`);
+    const lang = effectiveLang();
+    const meta = (window.STORM_LANGS || []).find((l) => l.code === lang);
+    document.documentElement.lang = lang;
+    document.documentElement.dir = (meta && meta.rtl) ? "rtl" : "ltr";
+
+    document.body.className = `theme-${settings.theme || "midnight"}${settings.sidebar_collapsed ? " sidebar-collapsed" : ""}`;
+    const accent = settings.accent || "#8B5CF6";
+    document.documentElement.style.setProperty("--accent", accent);
+    document.documentElement.style.setProperty("--accent-rgb", hexToRgb(accent));
+    document.documentElement.style.setProperty("--accent-fg", accent.toUpperCase() === "#E2E8F0" ? "#0f172a" : "#ffffff");
+    document.documentElement.style.setProperty("--font-family", fontStackFor(settings.font || "Century Gothic"));
     const scale = settings.scale === "auto" ? 1 : Number(settings.scale || 100) / 100;
     document.documentElement.style.setProperty("--ui-scale", String(scale));
 
@@ -255,6 +324,11 @@
       const k = el.getAttribute("data-i18n-title");
       if (k) el.setAttribute("title", tr(k));
     });
+    populateLanguageSelect();
+    const langSel = document.getElementById("setLang");
+    if (langSel) langSel.value = settings.language || "auto";
+    const sbBtn = document.getElementById("btnToggleSidebar");
+    if (sbBtn) sbBtn.classList.toggle("active", !!settings.sidebar_collapsed);
     const ovBtn = document.getElementById("btnToggleAnnotPreview");
     if (ovBtn) ovBtn.textContent = showOverlay ? tr("toggle_overlay") : tr("toggle_overlay_off");
   }
@@ -307,13 +381,54 @@
     sendIpc("update_settings", next);
   }
 
+  function applyAppearancePreview(ovr) {
+    const pv = document.getElementById("appearancePreview");
+    const badge = document.getElementById("previewStateBadge");
+    if (!pv || !appState || !appState.settings) return;
+    const s = appState.settings;
+    const th = (ovr && ovr.theme) || s.theme || "midnight";
+    const ac = (ovr && ovr.accent) || s.accent || "#8B5CF6";
+    const fn = (ovr && ovr.font) || s.font || "Century Gothic";
+    const pal = THEME_PREV[th] || THEME_PREV.midnight;
+    pv.style.setProperty("--prev-bg", pal[0]);
+    pv.style.setProperty("--prev-bg2", pal[1]);
+    pv.style.setProperty("--prev-text", pal[2]);
+    pv.style.setProperty("--prev-muted", pal[3]);
+    pv.style.setProperty("--prev-accent", ac);
+    pv.style.setProperty("--prev-accent-fg", ac.toUpperCase() === "#E2E8F0" ? "#0f172a" : "#ffffff");
+    pv.style.setProperty("--prev-font", fontStackFor(fn));
+    if (badge) badge.textContent = ovr ? tr("prev_hover") : tr("prev_saved");
+  }
+
+  function renderAboutTab() {
+    if (!appState) return;
+    const ver = appState.version || "2.6.0";
+    const av = document.getElementById("aboutVersion");
+    if (av) av.textContent = ver;
+    const modeLabel = appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst");
+    const rs = appState.rules_stats || {};
+    const sysCard = document.getElementById("aboutSysCard");
+    if (sysCard) {
+      document.getElementById("aboutSysCard").innerHTML = `
+        <div class="about-sys-tile"><span>${esc(tr("sys_version"))}</span><strong class="tabular">${esc(ver)}</strong></div>
+        <div class="about-sys-tile"><span>${esc(tr("sys_os"))}</span><strong>Windows x64</strong></div>
+        <div class="about-sys-tile"><span>${esc(tr("sys_engine"))}</span><strong>Rust + WebView2</strong></div>
+        <div class="about-sys-tile"><span>${esc(tr("sys_mode"))}</span><strong>${esc(modeLabel)}</strong></div>
+        <div class="about-sys-tile"><span>${esc(tr("sys_sec"))}</span><strong>DPAPI + Authenticode</strong></div>
+        <div class="about-sys-tile"><span>${esc(tr("sys_rules"))}</span><strong class="tabular">${esc(rs.rules_count || 3400)} / ${esc(rs.gates_count || 47)}G / Q16</strong></div>`;
+    }
+  }
+
   function renderSettingsPickers() {
     const s = (appState && appState.settings) || {};
     const tc = document.getElementById("themeChips");
-    tc.innerHTML = THEMES.map(([id, lbl]) =>
-      `<button class="theme-chip ${s.theme === id ? "active" : ""}" data-theme="${id}" type="button">${lbl}</button>`
-    ).join("");
+    tc.innerHTML = THEMES.map(([id, lbl]) => {
+      const sw = (THEME_PREV[id] || THEME_PREV.midnight)[0];
+      return `<button class="theme-chip ${s.theme === id ? "active" : ""}" data-theme="${id}" type="button"><span class="theme-swatch" style="background:${sw}"></span>${lbl}</button>`;
+    }).join("");
     tc.querySelectorAll(".theme-chip").forEach((b) => {
+      b.onmouseenter = () => applyAppearancePreview({ theme: b.dataset.theme });
+      b.onmouseleave = () => applyAppearancePreview(null);
       b.onclick = () => { updateSettingsField({ theme: b.dataset.theme }); renderSettingsPickers(); };
     });
     const ad = document.getElementById("accentDots");
@@ -321,9 +436,23 @@
       `<button class="accent-dot ${(s.accent || "").toUpperCase() === hex ? "active" : ""}" style="background:${hex}" data-accent="${hex}" type="button"></button>`
     ).join("");
     ad.querySelectorAll(".accent-dot").forEach((b) => {
+      b.onmouseenter = () => applyAppearancePreview({ accent: b.dataset.accent });
+      b.onmouseleave = () => applyAppearancePreview(null);
       b.onclick = () => { updateSettingsField({ accent: b.dataset.accent }); renderSettingsPickers(); };
     });
-    [["setLang", s.language], ["setFont", s.font], ["setScale", s.scale], ["setTargetLevel", s.target_level],
+    const fp = document.getElementById("fontPills");
+    if (fp) {
+      fp.innerHTML = FONTS.map(([id, lbl, stack]) =>
+        `<button class="font-pill ${(s.font || "Century Gothic") === id ? "active" : ""}" data-font="${esc(id)}" style="font-family:${esc(stack)}" type="button">${esc(lbl)}</button>`
+      ).join("");
+      fp.querySelectorAll(".font-pill").forEach((b) => {
+        b.onmouseenter = () => applyAppearancePreview({ font: b.dataset.font });
+        b.onmouseleave = () => applyAppearancePreview(null);
+        b.onclick = () => { updateSettingsField({ font: b.dataset.font }); renderSettingsPickers(); };
+      });
+    }
+    populateLanguageSelect();
+    [["setLang", s.language || "auto"], ["setScale", s.scale], ["setTargetLevel", s.target_level || "Q16"],
      ["setToolsDir", s.tools_dir], ["setTranslateRoot", s.translate_root], ["setPythonExe", s.python_exe], ["setAgyExe", s.agy_exe],
      ["setTrProvider", s.translator_provider || "auto"], ["setTrModel", s.translator_model || ""],
      ["setTrApiKey", s.translator_api_key || ""], ["setTrEndpoint", s.translator_endpoint || ""],
@@ -333,6 +462,12 @@
         const el = document.getElementById(id);
         if (el && val != null && document.activeElement !== el) el.value = val;
       });
+    const dpapiBadge = document.getElementById("dpapiKeyBadge");
+    if (dpapiBadge) dpapiBadge.classList.toggle("hidden", !(appState && appState.has_api_key));
+    const ctEl = document.getElementById("setCloseToTray");
+    if (ctEl) ctEl.checked = s.close_to_tray !== false;
+    const auEl = document.getElementById("setAutoUpdates");
+    if (auEl) auEl.checked = s.auto_check_updates !== false;
     document.getElementById("setAlwaysOnTop").checked = !!s.always_on_top;
     const gEl = document.getElementById("setTrGlossary");
     if (gEl) gEl.checked = s.translator_use_glossary !== false;
@@ -340,12 +475,19 @@
     if (bEl) bEl.checked = s.translator_respect_bytes !== false;
     const tmEl = document.getElementById("setTrUseTm");
     if (tmEl) tmEl.checked = s.translator_use_tm !== false;
+    const mc = document.getElementById("settingsModalCard");
+    if (mc && s.settings_modal_w && s.settings_modal_h) {
+      mc.style.width = `${Math.max(680, s.settings_modal_w)}px`;
+      mc.style.height = `${Math.max(480, s.settings_modal_h)}px`;
+    }
+    applyAppearancePreview(null);
+    renderAboutTab();
     syncAllStormSelects();
   }
 
   function renderLevelPills() {
     const wrap = document.getElementById("targetLevelPills");
-    const cur = (appState && appState.settings && appState.settings.target_level) || "Q10";
+    const cur = (appState && appState.settings && appState.settings.target_level) || "Q16";
     wrap.innerHTML = QUICK_LEVELS.map((lvl) =>
       `<button class="lvl-pill ${lvl === cur ? "active" : ""}" data-lvl="${lvl}" type="button">${lvl}</button>`
     ).join("");
@@ -362,9 +504,18 @@
     applyThemeAndI18n(appState.settings);
     applyModeUI(appState.settings.app_mode || "qa");
     document.getElementById("titleText").textContent = `STORM TRANSLATE GAMES AGENT ${appState.version}`;
+    document.title = `STORM TRANSLATE GAMES AGENT ${appState.version}`;
+    const sbBrand = document.getElementById("sbBrand");
+    if (sbBrand) sbBrand.textContent = `STORM TRANSLATE GAMES AGENT ${appState.version}`;
+    const sbTel = document.getElementById("sbTelemetry");
+    if (sbTel) sbTel.textContent = `Windows x64 | ${appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst")}`;
     const rs = appState.rules_stats || {};
-    document.getElementById("rulesStatsSub").textContent = `${rs.rules_count || 3052} | ${rs.gates_count || 28} | ${rs.linter_checks || 174}`;
+    document.getElementById("rulesStatsSub").textContent = `${rs.rules_count || 3400} | ${rs.gates_count || 47} | ${rs.linter_checks || 222}`;
+    const sbSum = document.getElementById("sbSummary");
+    if (sbSum) sbSum.textContent = `Q16 / ${rs.gates_count || 47}G / ${rs.rules_count || 3400}`;
     document.getElementById("badgeLib").textContent = String((appState.library || []).length);
+    const bls = document.getElementById("badgeLibStudio");
+    if (bls) bls.textContent = String((appState.library || []).length);
     document.getElementById("libSub").textContent = `${appState.settings.translate_root || ""} (${(appState.library || []).length})`;
 
     renderLevelPills();
@@ -612,12 +763,12 @@
       const shot = i.screenshot_id ? sess.screenshots.find((s) => s.id === i.screenshot_id) : null;
       const thumb = shot ? `<img class="issue-mini-thumb" data-open-shot="${esc(shot.id)}" src="${esc(shot.annotated_url || shot.original_url || "")}" alt=""/>` : "";
       const rulePill = i.rule ? `<button class="tag-pill tag-rule" data-rule="${esc(i.rule.replace("#", ""))}" type="button">${esc(i.rule)}</button>` : "";
-      const originPill = i.origin === "beyond_rules" ? `<span class="tag-pill tag-beyond">${esc(tr("filter_beyond"))} ${i.confidence}%</span>` : i.origin === "manual" ? `<span class="tag-pill tag-manual">${esc(tr("filter_manual"))}</span>` : "";
+      const originPill = i.origin === "beyond_rules" ? `<span class="tag-pill tag-beyond">${esc(tr("filter_beyond"))} ${esc(i.confidence)}%</span>` : i.origin === "manual" ? `<span class="tag-pill tag-manual">${esc(tr("filter_manual"))}</span>` : "";
       return `
-        <div class="issue-card sev-${i.severity} origin-${i.origin}">
+        <div class="issue-card sev-${esc(i.severity)} origin-${esc(i.origin)}">
           <input type="checkbox" style="margin-top:4px" data-sel-issue="${esc(i.id)}" ${i.selected ? "checked" : ""}/>
           <div class="issue-body">
-            <div class="issue-top"><span class="pin-pill">#${i.pin_number}</span><span class="tag-pill">${esc(i.gate)}</span><span class="tag-pill">${esc(i.code)}</span>${rulePill}${originPill}</div>
+            <div class="issue-top"><span class="pin-pill">#${esc(i.pin_number)}</span><span class="tag-pill">${esc(i.gate)}</span><span class="tag-pill">${esc(i.code)}</span>${rulePill}${originPill}</div>
             <div class="issue-msg">${esc(i.message)}</div>
             <div class="issue-rec">${esc(i.recommendation)}</div>
             <div class="issue-where">${esc(i.where_loc)}</div>
@@ -1861,6 +2012,50 @@
       body.innerHTML = `<div style="margin-bottom:6px;"><b>${esc(rep.summary)}</b></div>${hunks || "-"}`;
     }
   };
+
+  function openUpdateModal(info) {
+    if (!info) return;
+    activeUpdateInfo = info;
+    document.getElementById("updCurVer").textContent = info.current_version || (appState && appState.version) || "2.6.0";
+    document.getElementById("updNewVer").textContent = info.latest_version || "";
+    document.getElementById("updNotesBox").textContent = info.notes || info.title || "";
+    document.getElementById("updProgWrap").classList.add("hidden");
+    document.getElementById("updProgFill").style.width = "0%";
+    document.getElementById("btnUpdDownload").disabled = false;
+    openModal("updateModal");
+  }
+
+  window.__stormShowExitConfirm = () => openModal("exitConfirmModal");
+  window.__stormUpdateCheckDone = (payload) => {
+    if (!payload || !payload.info) return;
+    const info = payload.info;
+    const manual = !!payload.manual;
+    if (info.has_update) {
+      activeUpdateInfo = info;
+      const pill = document.getElementById("btnUpdatePill");
+      if (pill) pill.classList.remove("hidden");
+      openUpdateModal(info);
+    } else if (manual) {
+      if (info.error) showToast("error", tr("upd_err"));
+      else showToast("success", tr("upd_latest"));
+    }
+  };
+  window.__stormUpdateProgress = (got, total, pct) => {
+    const wrap = document.getElementById("updProgWrap");
+    const fill = document.getElementById("updProgFill");
+    if (wrap) wrap.classList.remove("hidden");
+    if (fill) fill.style.width = `${pct || 0}%`;
+  };
+  window.__stormUpdateDownloaded = (res) => {
+    const btn = document.getElementById("btnUpdDownload");
+    if (btn) btn.disabled = false;
+    if (res && res.ok && res.path) {
+      sendIpc("install_update", { path: res.path });
+    } else {
+      showToast("error", (res && res.error) || tr("upd_err"));
+    }
+  };
+
   window.__stormRelSearchResult = (hits) => {
     const wrap = document.getElementById("relSearchResults");
     if (!wrap) return;
@@ -2340,6 +2535,123 @@
         if (e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); sendIpc("studio_undo"); }
         else if (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey)) { e.preventDefault(); sendIpc("studio_redo"); }
       }
+    });
+
+
+    const btnSide = document.getElementById("btnToggleSidebar");
+    if (btnSide) btnSide.onclick = () => {
+      if (appState && appState.settings) updateSettingsField({ sidebar_collapsed: !appState.settings.sidebar_collapsed });
+    };
+    const btnUpdPill = document.getElementById("btnUpdatePill");
+    if (btnUpdPill) btnUpdPill.onclick = () => { if (activeUpdateInfo) openUpdateModal(activeUpdateInfo); };
+    const btnChkUpd = document.getElementById("btnCheckUpdatesAbout");
+    if (btnChkUpd) btnChkUpd.onclick = () => sendIpc("check_updates", { manual: true });
+    const btnConfirmExit = document.getElementById("btnConfirmExit");
+    if (btnConfirmExit) btnConfirmExit.onclick = () => sendIpc("window_exit_app");
+    const btnUpdDl = document.getElementById("btnUpdDownload");
+    if (btnUpdDl) btnUpdDl.onclick = () => {
+      btnUpdDl.disabled = true;
+      sendIpc("download_update", { mirror: selectedUpdateMirror });
+    };
+    document.querySelectorAll("[data-umir]").forEach((b) => {
+      b.onclick = () => {
+        selectedUpdateMirror = b.dataset.umir;
+        document.querySelectorAll("[data-umir]").forEach((x) => x.classList.toggle("active", x === b));
+      };
+    });
+    document.querySelectorAll("[data-open-url]").forEach((b) => {
+      b.onclick = () => sendIpc("open_url", { url: b.dataset.openUrl });
+    });
+    document.querySelectorAll("#settingsTabs .modal-tab-btn").forEach((btn) => {
+      btn.onclick = () => {
+        const target = btn.dataset.spane;
+        document.querySelectorAll("#settingsTabs .modal-tab-btn").forEach((x) => x.classList.toggle("active", x === btn));
+        document.querySelectorAll("#settingsModal .settings-pane").forEach((p) => p.classList.toggle("active", p.id === target));
+        if (target === "spAbout") renderAboutTab();
+      };
+    });
+    const ctEl = document.getElementById("setCloseToTray");
+    if (ctEl) ctEl.onchange = (e) => updateSettingsField({ close_to_tray: e.target.checked });
+    const auEl = document.getElementById("setAutoUpdates");
+    if (auEl) auEl.onchange = (e) => updateSettingsField({ auto_check_updates: e.target.checked });
+    document.querySelectorAll("[data-browse-dir]").forEach((b) => {
+      b.onclick = () => sendIpc("pick_settings_dir", { field: b.dataset.browseDir });
+    });
+    document.querySelectorAll("[data-browse-file]").forEach((b) => {
+      b.onclick = () => sendIpc("pick_settings_file", { field: b.dataset.browseFile });
+    });
+    const btnRev = document.getElementById("btnRevealApiKey");
+    if (btnRev) btnRev.onclick = () => {
+      const inp = document.getElementById("setTrApiKey");
+      if (inp) inp.type = inp.type === "password" ? "text" : "password";
+    };
+    const btnExpB = document.getElementById("btnExportBackup");
+    if (btnExpB) btnExpB.onclick = () => sendIpc("export_settings_backup");
+    const btnImpB = document.getElementById("btnImportBackup");
+    if (btnImpB) btnImpB.onclick = () => sendIpc("import_settings_backup");
+    const btnOpenD = document.getElementById("btnOpenDataDir");
+    if (btnOpenD) btnOpenD.onclick = () => sendIpc("open_data_dir");
+
+    // Guide step controls + F1 shortcut
+    const syncGuide = () => {
+      document.querySelectorAll(".guide-card").forEach((c, idx) => c.classList.toggle("active", idx === guideStepIdx));
+      const cnt = document.getElementById("guideStepCounter");
+      if (cnt) cnt.textContent = `${guideStepIdx + 1} / 4`;
+    };
+    document.querySelectorAll(".guide-card").forEach((c) => {
+      c.onclick = () => { guideStepIdx = Number(c.dataset.guideStep) || 0; syncGuide(); };
+    });
+    const gPrev = document.getElementById("btnGuidePrev");
+    if (gPrev) gPrev.onclick = () => { guideStepIdx = (guideStepIdx + 3) % 4; syncGuide(); };
+    const gNext = document.getElementById("btnGuideNext");
+    if (gNext) gNext.onclick = () => { guideStepIdx = (guideStepIdx + 1) % 4; syncGuide(); };
+    const gJump = document.getElementById("btnGuideJump");
+    if (gJump) gJump.onclick = () => switchTab(appState && appState.settings.app_mode === "studio" ? "studioTexts" : "overview");
+
+    // Resizable settings modal handles
+    const sCard = document.getElementById("settingsModalCard");
+    if (sCard) {
+      let rz = null;
+      sCard.querySelectorAll("[data-resize]").forEach((h) => {
+        h.addEventListener("pointerdown", (ev) => {
+          ev.preventDefault();
+          rz = { dir: h.dataset.resize, sx: ev.clientX, sy: ev.clientY, sw: sCard.offsetWidth, sh: sCard.offsetHeight };
+          h.setPointerCapture(ev.pointerId);
+        });
+      });
+      window.addEventListener("pointermove", (ev) => {
+        if (!rz) return;
+        const dx = ev.clientX - rz.sx, dy = ev.clientY - rz.sy;
+        let nw = rz.sw, nh = rz.sh;
+        if (rz.dir.includes("e")) nw = rz.sw + dx;
+        if (rz.dir.includes("w")) nw = rz.sw - dx;
+        if (rz.dir.includes("s")) nh = rz.sh + dy;
+        if (rz.dir.includes("n")) nh = rz.sh - dy;
+        nw = Math.max(680, Math.min(Math.round(window.innerWidth * 0.96), nw));
+        nh = Math.max(480, Math.min(Math.round(window.innerHeight * 0.94), nh));
+        sCard.style.width = `${nw}px`;
+        sCard.style.height = `${nh}px`;
+      });
+      window.addEventListener("pointerup", () => {
+        if (!rz) return;
+        const nw = sCard.offsetWidth, nh = sCard.offsetHeight;
+        rz = null;
+        updateSettingsField({ settings_modal_w: nw, settings_modal_h: nh });
+      });
+    }
+
+    // Click backdrop to close modals (Law 55)
+    document.querySelectorAll(".modal-backdrop").forEach((bd) => {
+      bd.addEventListener("pointerdown", (e) => {
+        if (e.target === bd) bd.classList.add("hidden");
+      });
+    });
+
+    // F1 opens guide, arrows navigate guide
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "F1") { e.preventDefault(); switchTab("guide"); }
+      else if (activeTab === "guide" && e.key === "ArrowRight") { guideStepIdx = (guideStepIdx + 1) % 4; syncGuide(); }
+      else if (activeTab === "guide" && e.key === "ArrowLeft") { guideStepIdx = (guideStepIdx + 3) % 4; syncGuide(); }
     });
 
     syncAllStormSelects();
