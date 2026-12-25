@@ -33,7 +33,10 @@
     elemental: ["#091318", "#102028", "#effafd", "#8fc1cf"],
     storm: ["#070b1a", "#101936", "#f1f5ff", "#9eb4e4"],
   };
-  let guideStepIdx = 0;
+  let guideChapterIdx = 0;
+  let guidePinIdx = 0;
+  let mobileDrawerOpen = false;
+  let isWindowMaximized = false;
   let activeUpdateInfo = null;
   let selectedUpdateMirror = "storm";
   const PAGE_SIZE = 80;
@@ -82,45 +85,27 @@
   let vwfPageIdx = 0;
   let lastDiffReport = null;
 
-  /* ===== CUSTOM THEMED DROPDOWN (.storm-dd) ===== */
+  /* ===== CUSTOM CENTERED MODAL DROPDOWN (Laws 50, 55, 61) ===== */
   let activeDd = null;
-  let ddMenuEl = null;
+  let ddPortalEl = null;
   let ddKbIdx = -1;
 
-  function ensureDdMenu() {
-    if (!ddMenuEl) {
-      ddMenuEl = document.createElement("div");
-      ddMenuEl.className = "storm-dd-menu hidden";
-      ddMenuEl.setAttribute("role", "listbox");
-      document.body.appendChild(ddMenuEl);
-    }
-    return ddMenuEl;
-  }
-
   function closeActiveDropdown() {
-    if (activeDd) {
-      activeDd.wrap.classList.remove("open");
-      activeDd = null;
-    }
-    if (ddMenuEl) {
-      ddMenuEl.classList.add("hidden");
-      ddMenuEl.innerHTML = "";
+    if (activeDd && activeDd.wrap) activeDd.wrap.classList.remove("open");
+    activeDd = null;
+    if (ddPortalEl) {
+      ddPortalEl.remove();
+      ddPortalEl = null;
     }
     ddKbIdx = -1;
   }
 
-  function positionDdMenu(trigger, menu) {
-    const r = trigger.getBoundingClientRect();
-    menu.style.minWidth = `${Math.max(r.width, 130)}px`;
-    menu.style.maxWidth = `${Math.max(r.width, 320)}px`;
-    menu.style.left = `${Math.max(6, Math.min(window.innerWidth - Math.max(r.width, 130) - 8, r.left))}px`;
-    const menuH = Math.min(260, menu.scrollHeight + 12);
-    const spaceBelow = window.innerHeight - r.bottom - 8;
-    if (spaceBelow < menuH && r.top > spaceBelow) {
-      menu.style.top = `${Math.max(6, r.top - menuH - 4)}px`;
-    } else {
-      menu.style.top = `${Math.min(window.innerHeight - menuH - 6, r.bottom + 5)}px`;
-    }
+  function getSelectFieldInfo(sel) {
+    const row = sel.closest(".form-row");
+    const lblEl = row ? row.querySelector(".form-label") : null;
+    const svg = lblEl ? lblEl.querySelector("svg") : null;
+    const title = (lblEl && lblEl.textContent.trim()) || sel.getAttribute("title") || sel.getAttribute("aria-label") || "";
+    return { icoHtml: svg ? svg.outerHTML : "", title };
   }
 
   function openDropdownFor(sel, wrap, trigger) {
@@ -129,24 +114,38 @@
       return;
     }
     closeActiveDropdown();
-    const menu = ensureDdMenu();
+    const { icoHtml, title } = getSelectFieldInfo(sel);
     const opts = Array.from(sel.options || []);
-    menu.innerHTML = opts.map((opt, idx) =>
-      `<button class="storm-dd-item ${opt.value === sel.value ? "selected" : ""}" data-dd-idx="${idx}" type="button" role="option">
-         <span>${esc(opt.textContent || opt.label || opt.value)}</span>
-         <span class="storm-dd-dot"></span>
-       </button>`
+    const portal = document.createElement("div");
+    portal.className = "ss-portal";
+    const menu = document.createElement("div");
+    menu.className = "ss-menu";
+    menu.setAttribute("role", "listbox");
+    if (title) {
+      const head = document.createElement("div");
+      head.className = "ss-head";
+      head.innerHTML = `<span class="ss-head-title">${icoHtml}<span>${esc(title)}</span></span>`;
+      menu.appendChild(head);
+    }
+    const list = document.createElement("div");
+    list.className = "ss-list";
+    list.innerHTML = opts.map((opt, idx) =>
+      `<button class="ss-item ${opt.value === sel.value ? "active" : ""}" data-dd-idx="${idx}" type="button" role="option"><span class="ss-mark"></span><span class="ss-label">${esc(opt.textContent || opt.label || opt.value)}</span></button>`
     ).join("");
-    menu.classList.remove("hidden");
+    menu.appendChild(list);
+    let downOnBackdrop = false;
+    portal.addEventListener("pointerdown", (e) => { downOnBackdrop = e.target === portal; });
+    portal.addEventListener("click", (e) => { if (e.target === portal && downOnBackdrop) closeActiveDropdown(); });
+    portal.appendChild(menu);
+    document.body.appendChild(portal);
+    ddPortalEl = portal;
     wrap.classList.add("open");
     activeDd = { sel, wrap, trigger };
     ddKbIdx = Math.max(0, opts.findIndex((o) => o.value === sel.value));
-    positionDdMenu(trigger, menu);
-    menu.querySelectorAll(".storm-dd-item").forEach((btn) => {
+    list.querySelectorAll(".ss-item").forEach((btn) => {
       btn.onclick = (ev) => {
         ev.stopPropagation();
-        const idx = Number(btn.dataset.ddIdx);
-        const opt = opts[idx];
+        const opt = opts[Number(btn.dataset.ddIdx)];
         if (opt && sel.value !== opt.value) {
           sel.value = opt.value;
           syncStormSelect(sel);
@@ -155,6 +154,8 @@
         closeActiveDropdown();
       };
     });
+    const act = list.querySelector(".ss-item.active");
+    if (act) act.scrollIntoView({ block: "nearest" });
   }
 
   function syncStormSelect(sel) {
@@ -165,9 +166,11 @@
       wrap = sel.__stormDdWrap;
     }
     if (!wrap) return;
-    const valEl = wrap.querySelector(".storm-dd-value");
+    const { icoHtml } = getSelectFieldInfo(sel);
+    const leftEl = wrap.querySelector(".storm-dd-left");
     const chosen = sel.options[sel.selectedIndex] || sel.options[0];
-    if (valEl) valEl.textContent = chosen ? (chosen.textContent || chosen.value) : "-";
+    const lbl = chosen ? (chosen.textContent || chosen.value) : "-";
+    if (leftEl) leftEl.innerHTML = `${icoHtml}<span class="storm-dd-value">${esc(lbl)}</span>`;
   }
 
   function enhanceStormSelect(sel) {
@@ -184,17 +187,13 @@
     const trigger = document.createElement("button");
     trigger.type = "button";
     trigger.className = "storm-dd-trigger";
-    trigger.innerHTML = `<span class="storm-dd-value"></span><svg class="storm-dd-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>`;
+    trigger.innerHTML = `<span class="storm-dd-left"><span class="storm-dd-value"></span></span><svg class="storm-dd-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>`;
     sel.parentNode.insertBefore(wrap, sel);
     wrap.appendChild(sel);
     wrap.appendChild(trigger);
     sel.classList.add("storm-select-native");
     sel.__stormDdWrap = wrap;
-    trigger.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openDropdownFor(sel, wrap, trigger);
-    };
+    trigger.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openDropdownFor(sel, wrap, trigger); };
     trigger.onkeydown = (e) => {
       if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
         if (!activeDd || activeDd.sel !== sel) {
@@ -202,7 +201,7 @@
           openDropdownFor(sel, wrap, trigger);
           return;
         }
-        const items = Array.from(ensureDdMenu().querySelectorAll(".storm-dd-item"));
+        const items = ddPortalEl ? Array.from(ddPortalEl.querySelectorAll(".ss-item")) : [];
         if (!items.length) return;
         if (e.key === "ArrowDown") { e.preventDefault(); ddKbIdx = (ddKbIdx + 1) % items.length; }
         else if (e.key === "ArrowUp") { e.preventDefault(); ddKbIdx = (ddKbIdx - 1 + items.length) % items.length; }
@@ -218,18 +217,51 @@
     document.querySelectorAll("select.storm-select").forEach(enhanceStormSelect);
   }
 
-  document.addEventListener("click", (e) => {
-    if (!activeDd) return;
-    if (ddMenuEl && ddMenuEl.contains(e.target)) return;
-    if (activeDd.wrap && activeDd.wrap.contains(e.target)) return;
-    closeActiveDropdown();
-  });
-  window.addEventListener("resize", () => { if (activeDd) closeActiveDropdown(); });
-  document.addEventListener("scroll", (e) => {
-    if (!activeDd) return;
-    if (ddMenuEl && ddMenuEl.contains(e.target)) return;
-    closeActiveDropdown();
-  }, true);
+  function syncRangeFill(el) {
+    if (!el) return;
+    const min = Number(el.min || 0);
+    const max = Number(el.max || 100);
+    const val = Number(el.value || 0);
+    const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+    el.style.setProperty("--range-pct", `${pct.toFixed(1)}%`);
+  }
+
+  function formatRegionalDate(raw) {
+    if (!raw) return "";
+    const normalized = String(raw).trim().replace(" ", "T");
+    const d = new Date(normalized);
+    if (isNaN(d.getTime())) return String(raw);
+    const lang = effectiveLang();
+    if (["ru", "be", "uk", "de"].includes(lang)) {
+      const p2 = (n) => String(n).padStart(2, "0");
+      return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+    }
+    try {
+      return new Intl.DateTimeFormat(lang, {
+        day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
+      }).format(d);
+    } catch {
+      return d.toLocaleString();
+    }
+  }
+
+  function formatBytes(sz) {
+    const n = Number(sz || 0);
+    if (n <= 0) return "";
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+
+  function syncWindowMaxIcon() {
+    const btn = document.getElementById("btnWinMax");
+    const svg = document.getElementById("winMaxSvg");
+    if (btn) btn.title = tr(isWindowMaximized ? "tip_restore" : "tip_max");
+    if (svg) {
+      svg.innerHTML = isWindowMaximized
+        ? '<rect x="3" y="5" width="7.5" height="7.5" rx="1.2"/><path d="M5.5 5V3.8A1.2 1.2 0 0 1 6.7 2.6h5.5a1.2 1.2 0 0 1 1.2 1.2v5.5a1.2 1.2 0 0 1-1.2 1.2H10.5"/>'
+        : '<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>';
+    }
+  }
 
   function sendIpc(cmd, payload) {
     try { window.ipc.postMessage(JSON.stringify({ cmd, payload: payload || {} })); }
@@ -331,6 +363,8 @@
     if (sbBtn) sbBtn.classList.toggle("active", !!settings.sidebar_collapsed);
     const ovBtn = document.getElementById("btnToggleAnnotPreview");
     if (ovBtn) ovBtn.textContent = showOverlay ? tr("toggle_overlay") : tr("toggle_overlay_off");
+    syncWindowMaxIcon();
+    if (activeTab === "guide") renderGuideView();
   }
 
   function switchTab(tab) {
@@ -341,7 +375,10 @@
     document.querySelectorAll(".tab-view").forEach((v) => v.classList.remove("active"));
     const el = document.getElementById("tab" + tab.charAt(0).toUpperCase() + tab.slice(1));
     if (el) el.classList.add("active");
-    if (tab === "studioTexts") {
+    if (mobileDrawerOpen) setMobileDrawer(false);
+    if (tab === "guide") {
+      renderGuideView();
+    } else if (tab === "studioTexts") {
       requestAnimationFrame(autoSizeAllStudioTextareas);
     } else if (tab === "studioRe" && appState && appState.studio_project && appState.studio_project.re_report) {
       requestReHex(reHexOffset);
@@ -384,25 +421,42 @@
   function applyAppearancePreview(ovr) {
     const pv = document.getElementById("appearancePreview");
     const badge = document.getElementById("previewStateBadge");
+    const fs = document.getElementById("previewFontSample");
     if (!pv || !appState || !appState.settings) return;
     const s = appState.settings;
     const th = (ovr && ovr.theme) || s.theme || "midnight";
     const ac = (ovr && ovr.accent) || s.accent || "#8B5CF6";
     const fn = (ovr && ovr.font) || s.font || "Century Gothic";
     const pal = THEME_PREV[th] || THEME_PREV.midnight;
+    const themeMeta = THEMES.find((t) => t[0] === th);
+    pv.setAttribute("data-preview-theme", th);
     pv.style.setProperty("--prev-bg", pal[0]);
-    pv.style.setProperty("--prev-bg2", pal[1]);
+    pv.style.setProperty("--prev-bg-2", pal[1]);
     pv.style.setProperty("--prev-text", pal[2]);
     pv.style.setProperty("--prev-muted", pal[3]);
     pv.style.setProperty("--prev-accent", ac);
+    pv.style.setProperty("--prev-accent-rgb", hexToRgb(ac));
     pv.style.setProperty("--prev-accent-fg", ac.toUpperCase() === "#E2E8F0" ? "#0f172a" : "#ffffff");
     pv.style.setProperty("--prev-font", fontStackFor(fn));
-    if (badge) badge.textContent = ovr ? tr("prev_hover") : tr("prev_saved");
+    if (fs) fs.textContent = fn;
+    if (badge) badge.textContent = `${themeMeta ? themeMeta[1] : th.toUpperCase()} - ${ac.toUpperCase()} - ${fn}`;
+  }
+
+  function renderSidebarStatusCard() {
+    const card = document.getElementById("sidebarStatusCard");
+    if (!card || !appState) return;
+    const s = appState.settings || {};
+    const rs = appState.rules_stats || {};
+    const modeLbl = appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst");
+    card.innerHTML = `
+      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_target"))}</span><span class="sidebar-status-val tabular">${esc(s.target_level || "Q16")}</span></div>
+      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_std"))}</span><span class="sidebar-status-val tabular">${esc(rs.rules_count || 3400)} / ${esc(rs.gates_count || 47)}G</span></div>
+      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_mode"))}</span><span class="sidebar-status-val">${esc(modeLbl)}</span></div>`;
   }
 
   function renderAboutTab() {
     if (!appState) return;
-    const ver = appState.version || "2.6.1";
+    const ver = appState.version || "2.6.2";
     const av = document.getElementById("aboutVersion");
     if (av) av.textContent = ver;
     const modeLabel = appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst");
@@ -427,8 +481,8 @@
       return `<button class="theme-chip ${s.theme === id ? "active" : ""}" data-theme="${id}" type="button"><span class="theme-swatch" style="background:${sw}"></span>${lbl}</button>`;
     }).join("");
     tc.querySelectorAll(".theme-chip").forEach((b) => {
-      b.onmouseenter = () => applyAppearancePreview({ theme: b.dataset.theme });
-      b.onmouseleave = () => applyAppearancePreview(null);
+      b.onpointerenter = b.onfocus = () => applyAppearancePreview({ theme: b.dataset.theme });
+      b.onpointerleave = b.onblur = () => applyAppearancePreview(null);
       b.onclick = () => { updateSettingsField({ theme: b.dataset.theme }); renderSettingsPickers(); };
     });
     const ad = document.getElementById("accentDots");
@@ -436,8 +490,8 @@
       `<button class="accent-dot ${(s.accent || "").toUpperCase() === hex ? "active" : ""}" style="background:${hex}" data-accent="${hex}" type="button"></button>`
     ).join("");
     ad.querySelectorAll(".accent-dot").forEach((b) => {
-      b.onmouseenter = () => applyAppearancePreview({ accent: b.dataset.accent });
-      b.onmouseleave = () => applyAppearancePreview(null);
+      b.onpointerenter = b.onfocus = () => applyAppearancePreview({ accent: b.dataset.accent });
+      b.onpointerleave = b.onblur = () => applyAppearancePreview(null);
       b.onclick = () => { updateSettingsField({ accent: b.dataset.accent }); renderSettingsPickers(); };
     });
     const fp = document.getElementById("fontPills");
@@ -446,8 +500,8 @@
         `<button class="font-pill ${(s.font || "Century Gothic") === id ? "active" : ""}" data-font="${esc(id)}" style="font-family:${esc(stack)}" type="button">${esc(lbl)}</button>`
       ).join("");
       fp.querySelectorAll(".font-pill").forEach((b) => {
-        b.onmouseenter = () => applyAppearancePreview({ font: b.dataset.font });
-        b.onmouseleave = () => applyAppearancePreview(null);
+        b.onpointerenter = b.onfocus = () => applyAppearancePreview({ font: b.dataset.font });
+        b.onpointerleave = b.onblur = () => applyAppearancePreview(null);
         b.onclick = () => { updateSettingsField({ font: b.dataset.font }); renderSettingsPickers(); };
       });
     }
@@ -464,6 +518,8 @@
       });
     const dpapiBadge = document.getElementById("dpapiKeyBadge");
     if (dpapiBadge) dpapiBadge.classList.toggle("hidden", !(appState && appState.has_api_key));
+    const dataLine = document.getElementById("sysDataDirLine");
+    if (dataLine && appState && appState.data_dir) dataLine.textContent = appState.data_dir;
     const ctEl = document.getElementById("setCloseToTray");
     if (ctEl) ctEl.checked = s.close_to_tray !== false;
     const auEl = document.getElementById("setAutoUpdates");
@@ -504,13 +560,13 @@
     applyThemeAndI18n(appState.settings);
     applyModeUI(appState.settings.app_mode || "qa");
     document.getElementById("titleText").textContent = `STORM TRANSLATE GAMES AGENT ${appState.version}`;
-    document.title = `STORM TRANSLATE GAMES AGENT ${appState.version}`;
+    document.title = "STORM TRANSLATE GAMES AGENT";
     const sbBrand = document.getElementById("sbBrand");
     if (sbBrand) sbBrand.textContent = `STORM TRANSLATE GAMES AGENT ${appState.version}`;
     const sbTel = document.getElementById("sbTelemetry");
     if (sbTel) sbTel.textContent = `Windows x64 | ${appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst")}`;
     const rs = appState.rules_stats || {};
-    document.getElementById("rulesStatsSub").textContent = `${rs.rules_count || 3400} | ${rs.gates_count || 47} | ${rs.linter_checks || 222}`;
+    renderSidebarStatusCard();
     const sbSum = document.getElementById("sbSummary");
     if (sbSum) sbSum.textContent = `Q16 / ${rs.gates_count || 47}G / ${rs.rules_count || 3400}`;
     document.getElementById("badgeLib").textContent = String((appState.library || []).length);
@@ -819,6 +875,7 @@
       <button class="hist-item" data-snap="${esc(h.snapshot_path)}" type="button">
         <div class="hist-title">${esc(h.game_title)}</div>
         <div class="hist-meta"><span>${esc(h.platform)} | ${esc(h.achieved_level)}</span><span>${Math.round(h.overall_score)}/100</span></div>
+        ${h.audited_at || h.timestamp ? `<div class="hist-meta"><span class="tabular">${esc(formatRegionalDate(h.audited_at || h.timestamp))}</span></div>` : ""}
       </button>`).join("");
     wrap.querySelectorAll("[data-snap]").forEach((el) => { el.onclick = () => sendIpc("load_history_item", { snapshot_path: el.dataset.snap }); });
   }
@@ -1883,7 +1940,7 @@
     const clist = document.getElementById("stCommitList");
     clist.innerHTML = (sp.commits || []).length ? sp.commits.map((c) => `
       <div class="dim-row" style="flex-direction:row;align-items:center;justify-content:space-between;">
-        <div><b>${esc(c.message)}</b> <span class="shot-dim">${esc(c.timestamp)} | txt:${c.changed_texts} tex:${c.changed_textures}</span></div>
+        <div><b>${esc(c.message)}</b> <span class="shot-dim tabular">${esc(formatRegionalDate(c.timestamp))} | txt:${c.changed_texts} tex:${c.changed_textures}</span></div>
         <button class="btn-3d btn-ghost btn-sm" data-res-c="${esc(c.id)}" type="button">${esc(tr("st_restore"))}</button>
       </div>`).join("") : `<div class="empty-state">${esc(tr("history_empty"))}</div>`;
     clist.querySelectorAll("[data-res-c]").forEach((el) => { el.onclick = () => sendIpc("studio_restore_commit", { commit_id: el.dataset.resC }); });
@@ -2013,38 +2070,260 @@
     }
   };
 
+  const GUIDE_CHAPTERS = [
+    {
+      id: "qa",
+      titleKey: "guide_ch_qa",
+      img: "/guide/qa.png",
+      jumpAction: "qa",
+      jumpKey: "guide_jump_qa",
+      pins: [
+        { n: 1, x: 19.5, y: 14.5, bx: 0.7, by: 14.5, bw: 18.8, bh: 47.0, tKey: "guide_q1_t", dKey: "guide_q1_d" },
+        { n: 2, x: 77.2, y: 4.8, bx: 77.2, by: 0.7, bw: 12.2, bh: 4.1, tKey: "guide_q2_t", dKey: "guide_q2_d" },
+        { n: 3, x: 21.7, y: 6.5, bx: 21.7, by: 6.5, bw: 76.6, bh: 11.4, tKey: "guide_q3_t", dKey: "guide_q3_d" },
+        { n: 4, x: 21.7, y: 19.5, bx: 21.7, by: 19.5, bw: 76.6, bh: 21.4, tKey: "guide_q4_t", dKey: "guide_q4_d" }
+      ]
+    },
+    {
+      id: "studio",
+      titleKey: "guide_ch_studio",
+      img: "/guide/studio.png",
+      jumpAction: "studio",
+      jumpKey: "guide_jump_studio",
+      pins: [
+        { n: 1, x: 19.5, y: 14.5, bx: 0.7, by: 14.5, bw: 18.8, bh: 52.0, tKey: "guide_st1_t", dKey: "guide_st1_d" },
+        { n: 2, x: 21.7, y: 6.5, bx: 21.7, by: 6.5, bw: 76.6, bh: 11.6, tKey: "guide_st2_t", dKey: "guide_st2_d" },
+        { n: 3, x: 21.7, y: 31.0, bx: 21.7, by: 31.0, bw: 76.6, bh: 14.0, tKey: "guide_st3_t", dKey: "guide_st3_d" },
+        { n: 4, x: 21.7, y: 46.0, bx: 21.7, by: 46.0, bw: 76.6, bh: 48.0, tKey: "guide_st4_t", dKey: "guide_st4_d" }
+      ]
+    },
+    {
+      id: "settings",
+      titleKey: "guide_ch_settings",
+      img: "/guide/settings.png",
+      jumpAction: "settings",
+      jumpKey: "guide_jump_settings",
+      pins: [
+        { n: 1, x: 14.6, y: 15.8, bx: 14.6, by: 15.8, bw: 70.8, bh: 6.6, tKey: "guide_se1_t", dKey: "guide_se1_d" },
+        { n: 2, x: 84.4, y: 24.4, bx: 15.6, by: 24.4, bw: 68.8, bh: 20.6, tKey: "guide_se2_t", dKey: "guide_se2_d" },
+        { n: 3, x: 15.6, y: 46.8, bx: 15.6, by: 46.8, bw: 68.8, bh: 14.8, tKey: "guide_se3_t", dKey: "guide_se3_d" },
+        { n: 4, x: 84.4, y: 63.4, bx: 15.6, by: 63.4, bw: 68.8, bh: 9.8, tKey: "guide_se4_t", dKey: "guide_se4_d" }
+      ]
+    }
+  ];
+
+  function renderGuideView() {
+    const root = document.getElementById("guideViewRoot");
+    if (!root) return;
+    const ch = GUIDE_CHAPTERS[guideChapterIdx] || GUIDE_CHAPTERS[0];
+    const activePin = ch.pins[guidePinIdx] || ch.pins[0];
+    const isRtl = document.documentElement.dir === "rtl";
+    root.innerHTML = `<div class="guide-shell">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">${esc(tr("guide_title"))}</h1>
+          <p class="page-sub">${esc(tr("guide_sub"))}</p>
+        </div>
+        <button class="btn-3d btn-primary btn-sm" id="btnGuideJump" type="button">${esc(tr(ch.jumpKey))}</button>
+      </div>
+      <div class="guide-tabs">
+        ${GUIDE_CHAPTERS.map((c, i) => `<button class="guide-tab ${i === guideChapterIdx ? "active" : ""}" data-gch="${i}" type="button">${esc(tr(c.titleKey))}</button>`).join("")}
+      </div>
+      <div class="guide-grid">
+        <div class="guide-left-col">
+          <div class="guide-shot-wrap">
+            <img src="${ch.img}" alt="${esc(tr(ch.titleKey))}" draggable="false"/>
+            ${ch.pins.map((p, i) => {
+              const bx = isRtl ? 100 - p.bx - p.bw : p.bx;
+              const px = isRtl ? 100 - p.x : p.x;
+              return `<div class="guide-box ${i === guidePinIdx ? "active" : ""}" style="left:${bx}%;top:${p.by}%;width:${p.bw}%;height:${p.bh}%"></div>
+                <button class="guide-pin ${i === guidePinIdx ? "active" : ""}" data-gpin="${i}" type="button" style="left:${px}%;top:${p.y}%" aria-label="${esc(tr(p.tKey))}">${p.n}</button>`;
+            }).join("")}
+          </div>
+          <div class="guide-kb-strip">
+            <strong class="guide-kb-title">${esc(tr("guide_kb_title"))}:</strong>
+            <span><kbd>F1</kbd> ${esc(tr("guide_kb_f1"))}</span>
+            <span><kbd>&larr;/&rarr;</kbd> ${esc(tr("guide_kb_arrows"))}</span>
+            <span><kbd>Esc</kbd> ${esc(tr("guide_kb_esc"))}</span>
+          </div>
+        </div>
+        <div class="guide-steps">
+          <div class="guide-steps-list">
+            ${ch.pins.map((p, i) => `<div class="guide-step-card ${i === guidePinIdx ? "active" : ""}" data-gpin="${i}">
+              <div class="guide-card-num">${p.n}</div>
+              <div style="min-width:0">
+                <h4>${esc(tr(p.tKey))}</h4>
+                <p>${esc(tr(p.dKey))}</p>
+              </div>
+            </div>`).join("")}
+          </div>
+          <div class="guide-nav-row">
+            <button class="btn-3d btn-sm btn-ghost" id="btnGuidePrev" type="button">${esc(tr("guide_prev"))}</button>
+            <span class="guide-counter tabular">${activePin.n} / ${ch.pins.length}</span>
+            <button class="btn-3d btn-sm btn-primary" id="btnGuideNext" type="button">${esc(tr("guide_next"))}</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+    root.querySelectorAll("[data-gch]").forEach((b) => {
+      b.onclick = () => { guideChapterIdx = Number(b.dataset.gch) || 0; guidePinIdx = 0; renderGuideView(); };
+    });
+    root.querySelectorAll("[data-gpin]").forEach((el) => {
+      el.onclick = () => { guidePinIdx = Number(el.dataset.gpin) || 0; renderGuideView(); };
+    });
+    const prev = document.getElementById("btnGuidePrev");
+    if (prev) prev.onclick = () => { guidePinIdx = (guidePinIdx - 1 + ch.pins.length) % ch.pins.length; renderGuideView(); };
+    const next = document.getElementById("btnGuideNext");
+    if (next) next.onclick = () => { guidePinIdx = (guidePinIdx + 1) % ch.pins.length; renderGuideView(); };
+    const jump = document.getElementById("btnGuideJump");
+    if (jump) jump.onclick = () => {
+      if (ch.jumpAction === "settings") {
+        renderSettingsPickers();
+        openModal("settingsModal");
+      } else if (ch.jumpAction === "studio") {
+        updateSettingsField({ app_mode: "studio" });
+        switchTab("studioTexts");
+      } else {
+        updateSettingsField({ app_mode: "qa" });
+        switchTab("overview");
+      }
+    };
+  }
+
+  function setMobileDrawer(open) {
+    mobileDrawerOpen = !!open;
+    const sb = document.getElementById("sidebar");
+    const sc = document.getElementById("sidebarScrim");
+    if (sb) sb.classList.toggle("mobile-open", mobileDrawerOpen);
+    if (sc) sc.classList.toggle("active", mobileDrawerOpen);
+  }
+
+  function selectLocalizedReleaseNotes(rawNotes, lang) {
+    const text = String(rawNotes || "");
+    if (!text.includes("<details")) return text;
+    const langObj = (window.STORM_LANGS || []).find((l) => l.code === lang);
+    const targetName = langObj ? langObj.endonym : (lang === "ru" ? "Русский" : "English");
+    const re = /<details>\s*<summary>\s*(?:<[^>]+>)*([^<]+?)(?:<\/[^>]+>)*\s*<\/summary>([\s\S]*?)<\/details>/gi;
+    let m;
+    let fallbackEn = "";
+    while ((m = re.exec(text)) !== null) {
+      const heading = m[1].trim();
+      const body = m[2].trim();
+      if (heading.toLowerCase() === targetName.toLowerCase()) return body;
+      if (heading.toLowerCase() === "english") fallbackEn = body;
+    }
+    return fallbackEn || text;
+  }
+
+  function renderReleaseMd(md) {
+    const lines = String(md || "").split(/\r?\n/);
+    let html = "";
+    let inUl = false;
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) { if (inUl) { html += "</ul>"; inUl = false; } continue; }
+      if (line.startsWith("### ") || line.startsWith("## ") || line.startsWith("# ")) {
+        if (inUl) { html += "</ul>"; inUl = false; }
+        html += `<h4>${esc(line.replace(/^#+\s*/, ""))}</h4>`;
+      } else if (line.startsWith("- ") || line.startsWith("* ")) {
+        if (!inUl) { html += "<ul>"; inUl = true; }
+        html += `<li>${esc(line.slice(2))}</li>`;
+      } else if (!line.startsWith("<")) {
+        if (inUl) { html += "</ul>"; inUl = false; }
+        html += `<p>${esc(line.replace(/^>\s*/, ""))}</p>`;
+      }
+    }
+    if (inUl) html += "</ul>";
+    return html;
+  }
+
+  function renderUpdateModalMirror() {
+    if (!activeUpdateInfo) return;
+    const info = activeUpdateInfo;
+    const hasSgw = !!info.sgw_download_url;
+    const hasGh = !!info.github_download_url;
+    if (selectedUpdateMirror === "storm" && !hasSgw && hasGh) selectedUpdateMirror = "github";
+    if (selectedUpdateMirror === "github" && !hasGh && hasSgw) selectedUpdateMirror = "storm";
+    document.querySelectorAll("[data-umir]").forEach((btn) => {
+      const m = btn.dataset.umir;
+      btn.classList.toggle("active", m === selectedUpdateMirror);
+      btn.disabled = (m === "storm" && !hasSgw) || (m === "github" && !hasGh);
+    });
+    const sz = selectedUpdateMirror === "storm" ? (info.sgw_asset_size || info.asset_size) : (info.github_asset_size || info.asset_size);
+    const mirName = selectedUpdateMirror === "storm" ? "STORM GAMES WORLD" : "GitHub";
+    const chips = [`<span class="storm-upd-chip active">${esc(mirName)}</span>`];
+    if (sz > 0) chips.push(`<span class="storm-upd-chip tabular">${esc(formatBytes(sz))}</span>`);
+    if (info.published_at) chips.push(`<span class="storm-upd-chip tabular">${esc(formatRegionalDate(info.published_at))}</span>`);
+    const metaBox = document.getElementById("updMetaChips");
+    if (metaBox) metaBox.innerHTML = chips.join("");
+  }
+
   function openUpdateModal(info) {
     if (!info) return;
     activeUpdateInfo = info;
-    document.getElementById("updCurVer").textContent = info.current_version || (appState && appState.version) || "2.6.1";
-    document.getElementById("updNewVer").textContent = info.latest_version || "";
-    document.getElementById("updNotesBox").textContent = info.notes || info.title || "";
+    selectedUpdateMirror = info.source === "github" && info.github_download_url ? "github" : (info.sgw_download_url ? "storm" : "github");
+    document.getElementById("updCurVer").textContent = String(info.current_version || (appState && appState.version) || "2.6.2").replace(/^[vV]/, "");
+    document.getElementById("updNewVer").textContent = String(info.latest_version || "").replace(/^[vV]/, "");
+    const localized = selectLocalizedReleaseNotes(info.notes || info.title || "", effectiveLang());
+    document.getElementById("updNotesBox").innerHTML = renderReleaseMd(localized) || "-";
     document.getElementById("updProgWrap").classList.add("hidden");
     document.getElementById("updProgFill").style.width = "0%";
-    document.getElementById("btnUpdDownload").disabled = false;
+    const btn = document.getElementById("btnUpdDownload");
+    if (btn) btn.disabled = false;
+    const btnTxt = document.getElementById("btnUpdDownloadText");
+    if (btnTxt) btnTxt.textContent = tr("upd_download");
+    renderUpdateModalMirror();
     openModal("updateModal");
   }
 
   window.__stormShowExitConfirm = () => openModal("exitConfirmModal");
+  window.__stormOpenAbout = () => {
+    renderSettingsPickers();
+    document.querySelectorAll("#settingsTabs .modal-tab-btn").forEach((x) => x.classList.toggle("active", x.dataset.spane === "spAbout"));
+    document.querySelectorAll("#settingsModal .settings-pane").forEach((p) => p.classList.toggle("active", p.id === "spAbout"));
+    renderAboutTab();
+    openModal("settingsModal");
+  };
+  window.__stormWindowState = (st) => {
+    if (!st) return;
+    isWindowMaximized = !!st.maximized;
+    syncWindowMaxIcon();
+  };
+  window.__stormOnBack = () => {
+    if (activeDd) { closeActiveDropdown(); return true; }
+    const open = Array.from(document.querySelectorAll(".modal-backdrop:not(.hidden)"));
+    if (open.length) { open[open.length - 1].classList.add("hidden"); return true; }
+    if (mobileDrawerOpen) { setMobileDrawer(false); return true; }
+    openModal("exitConfirmModal");
+    return true;
+  };
   window.__stormUpdateCheckDone = (payload) => {
     if (!payload || !payload.info) return;
     const info = payload.info;
     const manual = !!payload.manual;
+    const pill = document.getElementById("btnUpdatePill");
     if (info.has_update) {
       activeUpdateInfo = info;
-      const pill = document.getElementById("btnUpdatePill");
       if (pill) pill.classList.remove("hidden");
-      openUpdateModal(info);
-    } else if (manual) {
-      if (info.error) showToast("error", tr("upd_err"));
-      else showToast("success", tr("upd_latest"));
+      const skipped = appState && appState.settings && appState.settings.skipped_update_version;
+      if (manual || !skipped || skipped !== info.latest_version) {
+        openUpdateModal(info);
+      }
+    } else {
+      if (pill) pill.classList.add("hidden");
+      // Law 56: keep up-to-date completely silent; surface errors only on manual check.
+      if (manual && info.error) showToast("error", tr("upd_err"));
     }
   };
   window.__stormUpdateProgress = (got, total, pct) => {
     const wrap = document.getElementById("updProgWrap");
     const fill = document.getElementById("updProgFill");
+    const lbl = document.getElementById("updProgLabel");
+    const bytesEl = document.getElementById("updProgBytes");
     if (wrap) wrap.classList.remove("hidden");
     if (fill) fill.style.width = `${pct || 0}%`;
+    if (lbl) lbl.textContent = `${pct || 0}%`;
+    if (bytesEl && total > 0) bytesEl.textContent = `${formatBytes(got)} / ${formatBytes(total)}`;
   };
   window.__stormUpdateDownloaded = (res) => {
     const btn = document.getElementById("btnUpdDownload");
@@ -2323,7 +2602,10 @@
     document.querySelectorAll("[data-ttool]").forEach((b) => {
       b.onclick = () => { texEdTool = b.dataset.ttool; document.querySelectorAll("[data-ttool]").forEach((x) => x.classList.toggle("active", x === b)); };
     });
-    document.getElementById("texEdOnion").oninput = (e) => { document.getElementById("texEdOnionImg").style.opacity = String(Number(e.target.value) / 100); };
+    const rngSz = document.getElementById("texEdSize");
+    if (rngSz) { syncRangeFill(rngSz); rngSz.addEventListener("input", () => syncRangeFill(rngSz)); }
+    const rngOn = document.getElementById("texEdOnion");
+    if (rngOn) { syncRangeFill(rngOn); rngOn.oninput = (e) => { syncRangeFill(e.target); document.getElementById("texEdOnionImg").style.opacity = String(Number(e.target.value) / 100); }; }
     document.getElementById("texEdZoomBtn").onclick = () => {
       const levels = [1, 2, 4, 6, 8, 12];
       const next = levels.find((l) => l > texEdZoom) || 1;
@@ -2460,13 +2742,13 @@
     };
 
     // Settings
-    [["setLang", "language"], ["setFont", "font"], ["setScale", "scale"], ["setTargetLevel", "target_level"],
+    [["setLang", "language"], ["setScale", "scale"], ["setTargetLevel", "target_level"],
      ["setToolsDir", "tools_dir"], ["setTranslateRoot", "translate_root"], ["setPythonExe", "python_exe"], ["setAgyExe", "agy_exe"],
      ["setTrProvider", "translator_provider"], ["setTrModel", "translator_model"],
      ["setTrApiKey", "translator_api_key"], ["setTrEndpoint", "translator_endpoint"],
      ["setTrSrcLang", "translator_source_lang"], ["setTrTgtLang", "translator_target_lang"],
      ["setTrCustomPrompt", "translator_custom_prompt"]]
-      .forEach(([id, key]) => { document.getElementById(id).onchange = (e) => updateSettingsField({ [key]: e.target.value }); });
+      .forEach(([id, key]) => { const el = document.getElementById(id); if (el) el.onchange = (e) => updateSettingsField({ [key]: e.target.value }); });
     document.getElementById("setAlwaysOnTop").onchange = (e) => updateSettingsField({ always_on_top: e.target.checked });
     document.getElementById("setTrGlossary").onchange = (e) => updateSettingsField({ translator_use_glossary: e.target.checked });
     document.getElementById("setTrBytes").onchange = (e) => updateSettingsField({ translator_respect_bytes: e.target.checked });
@@ -2540,12 +2822,22 @@
 
     const btnSide = document.getElementById("btnToggleSidebar");
     if (btnSide) btnSide.onclick = () => {
-      if (appState && appState.settings) updateSettingsField({ sidebar_collapsed: !appState.settings.sidebar_collapsed });
+      if (window.innerWidth <= 860) {
+        setMobileDrawer(!mobileDrawerOpen);
+      } else if (appState && appState.settings) {
+        updateSettingsField({ sidebar_collapsed: !appState.settings.sidebar_collapsed });
+      }
     };
+    const scrim = document.getElementById("sidebarScrim");
+    if (scrim) scrim.onclick = () => setMobileDrawer(false);
     const btnUpdPill = document.getElementById("btnUpdatePill");
     if (btnUpdPill) btnUpdPill.onclick = () => { if (activeUpdateInfo) openUpdateModal(activeUpdateInfo); };
     const btnChkUpd = document.getElementById("btnCheckUpdatesAbout");
     if (btnChkUpd) btnChkUpd.onclick = () => sendIpc("check_updates", { manual: true });
+    const btnChkUpdSys = document.getElementById("btnSetCheckUpd");
+    if (btnChkUpdSys) btnChkUpdSys.onclick = () => sendIpc("check_updates", { manual: true });
+    const btnOpenDSys = document.getElementById("btnOpenDataDirSys");
+    if (btnOpenDSys) btnOpenDSys.onclick = () => sendIpc("open_data_dir");
     const btnConfirmExit = document.getElementById("btnConfirmExit");
     if (btnConfirmExit) btnConfirmExit.onclick = () => sendIpc("window_exit_app");
     const btnUpdDl = document.getElementById("btnUpdDownload");
@@ -2553,10 +2845,25 @@
       btnUpdDl.disabled = true;
       sendIpc("download_update", { mirror: selectedUpdateMirror });
     };
+    const btnUpdSkip = document.getElementById("btnUpdSkip");
+    if (btnUpdSkip) btnUpdSkip.onclick = () => {
+      if (activeUpdateInfo && activeUpdateInfo.latest_version) {
+        updateSettingsField({ skipped_update_version: activeUpdateInfo.latest_version });
+      }
+      closeModal("updateModal");
+    };
+    const btnUpdPage = document.getElementById("btnUpdOpenPage");
+    if (btnUpdPage) btnUpdPage.onclick = () => {
+      if (!activeUpdateInfo) return;
+      const u = selectedUpdateMirror === "github"
+        ? (activeUpdateInfo.github_release_url || activeUpdateInfo.release_url)
+        : (activeUpdateInfo.sgw_release_url || activeUpdateInfo.release_url);
+      if (u) sendIpc("open_url", { url: u });
+    };
     document.querySelectorAll("[data-umir]").forEach((b) => {
       b.onclick = () => {
         selectedUpdateMirror = b.dataset.umir;
-        document.querySelectorAll("[data-umir]").forEach((x) => x.classList.toggle("active", x === b));
+        renderUpdateModalMirror();
       };
     });
     document.querySelectorAll("[data-open-url]").forEach((b) => {
@@ -2592,21 +2899,7 @@
     const btnOpenD = document.getElementById("btnOpenDataDir");
     if (btnOpenD) btnOpenD.onclick = () => sendIpc("open_data_dir");
 
-    // Guide step controls + F1 shortcut
-    const syncGuide = () => {
-      document.querySelectorAll(".guide-card").forEach((c, idx) => c.classList.toggle("active", idx === guideStepIdx));
-      const cnt = document.getElementById("guideStepCounter");
-      if (cnt) cnt.textContent = `${guideStepIdx + 1} / 4`;
-    };
-    document.querySelectorAll(".guide-card").forEach((c) => {
-      c.onclick = () => { guideStepIdx = Number(c.dataset.guideStep) || 0; syncGuide(); };
-    });
-    const gPrev = document.getElementById("btnGuidePrev");
-    if (gPrev) gPrev.onclick = () => { guideStepIdx = (guideStepIdx + 3) % 4; syncGuide(); };
-    const gNext = document.getElementById("btnGuideNext");
-    if (gNext) gNext.onclick = () => { guideStepIdx = (guideStepIdx + 1) % 4; syncGuide(); };
-    const gJump = document.getElementById("btnGuideJump");
-    if (gJump) gJump.onclick = () => switchTab(appState && appState.settings.app_mode === "studio" ? "studioTexts" : "overview");
+    // Interactive guide events are bound dynamically in renderGuideView().
 
     // Resizable settings modal handles
     const sCard = document.getElementById("settingsModalCard");
@@ -2650,8 +2943,8 @@
     // F1 opens guide, arrows navigate guide
     document.addEventListener("keydown", (e) => {
       if (e.key === "F1") { e.preventDefault(); switchTab("guide"); }
-      else if (activeTab === "guide" && e.key === "ArrowRight") { guideStepIdx = (guideStepIdx + 1) % 4; syncGuide(); }
-      else if (activeTab === "guide" && e.key === "ArrowLeft") { guideStepIdx = (guideStepIdx + 3) % 4; syncGuide(); }
+      else if (activeTab === "guide" && e.key === "ArrowRight") { const ch = GUIDE_CHAPTERS[guideChapterIdx]; guidePinIdx = (guidePinIdx + 1) % ch.pins.length; renderGuideView(); }
+      else if (activeTab === "guide" && e.key === "ArrowLeft") { const ch = GUIDE_CHAPTERS[guideChapterIdx]; guidePinIdx = (guidePinIdx - 1 + ch.pins.length) % ch.pins.length; renderGuideView(); }
     });
 
     syncAllStormSelects();

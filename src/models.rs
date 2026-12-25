@@ -45,6 +45,8 @@ pub struct AppSettings {
     pub settings_modal_w: u32,
     #[serde(default = "default_modal_h")]
     pub settings_modal_h: u32,
+    #[serde(default)]
+    pub skipped_update_version: String,
 }
 
 fn default_modal_w() -> u32 { 920 }
@@ -84,6 +86,7 @@ impl Default for AppSettings {
             sidebar_collapsed: false,
             settings_modal_w: 920,
             settings_modal_h: 748,
+            skipped_update_version: String::new(),
         }
     }
 }
@@ -1013,6 +1016,8 @@ pub struct AppStatePayload {
     pub has_api_key: bool,
     #[serde(default)]
     pub update_info: Option<UpdateInfo>,
+    #[serde(default)]
+    pub data_dir: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1059,6 +1064,7 @@ pub enum UserEvent {
     ShowMain,
     HideToTray,
     ExitApp,
+    OpenAbout,
     TriggerPickGame,
     TriggerRerun,
     DragOverlay(bool),

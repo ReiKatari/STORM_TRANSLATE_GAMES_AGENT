@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
   <title>STORM TRANSLATE GAMES AGENT</title>
 <!--STORM_CSS-->
 </head>
@@ -11,7 +11,7 @@
     <header class="titlebar" id="titlebar">
       <div class="titlebar-left" id="titlebarDragLeft">
         <button class="tb-icon-btn" id="btnToggleSidebar" type="button" data-i18n-title="tip_sidebar" title="Toggle sidebar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.1" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6" stroke="var(--ico-violet)"/><line x1="3" y1="12" x2="17" y2="12" stroke="var(--ico-sky)"/><line x1="3" y1="18" x2="21" y2="18" stroke="var(--ico-cyan)"/></svg>
         </button>
         <img id="titleIcon" class="title-icon" src="/icon.png" alt="STORM TRANSLATE GAMES AGENT"/>
         <span class="title-text" id="titleText">STORM TRANSLATE GAMES AGENT</span>
@@ -24,25 +24,25 @@
       <div class="titlebar-actions">
         <button class="upd-pill hidden" id="btnUpdatePill" type="button" data-i18n="tip_update_avail">Update</button>
         <button class="tb-icon-btn" id="btnCloseGameTop" type="button" data-i18n-title="close_game" title="Close game">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18" stroke="var(--ico-orange)"/><path d="M8 6V4h8v2" stroke="var(--ico-amber)"/><path d="M19 6l-1 14H6L5 6" fill="var(--ico-rose)" fill-opacity="0.24" stroke="var(--ico-rose)"/><line x1="10" y1="11" x2="10" y2="16" stroke="var(--ico-amber)"/><line x1="14" y1="11" x2="14" y2="16" stroke="var(--ico-amber)"/></svg>
         </button>
         <button class="tb-icon-btn" id="btnPickFolderTop" type="button" data-i18n-title="pick_folder" title="Open folder">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="var(--ico-amber)" fill-opacity="0.26" stroke="var(--ico-amber)"/><path d="M2 10h20" stroke="var(--ico-orange)"/></svg>
         </button>
         <button class="tb-icon-btn" id="btnRerunTop" type="button" data-i18n-title="rerun" title="Re-run">
-          <svg id="refreshSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          <svg id="refreshSvg" class="storm-ico" viewBox="0 0 24 24" fill="none" stroke="var(--ico-emerald)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" stroke="var(--ico-cyan)"/><path d="M16 16h5v5" stroke="var(--ico-cyan)"/></svg>
         </button>
         <button class="tb-icon-btn" id="btnSettings" type="button" data-i18n-title="settings_short" title="Settings">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.84 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke="var(--ico-violet)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.84 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" fill="var(--ico-violet)" fill-opacity="0.22"/><circle cx="12" cy="12" r="3" fill="var(--ico-cyan)" fill-opacity="0.35" stroke="var(--ico-cyan)"/></svg>
         </button>
         <div class="win-controls">
-          <button class="win-btn" id="btnWinMin" type="button" aria-label="Minimize">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h10"/></svg>
+          <button class="win-btn" id="btnWinMin" type="button" data-i18n-title="tip_min" title="Minimize" aria-label="Minimize">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 8h10"/></svg>
           </button>
-          <button class="win-btn" id="btnWinMax" type="button" aria-label="Maximize">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
+          <button class="win-btn" id="btnWinMax" type="button" data-i18n-title="tip_max" title="Maximize" aria-label="Maximize">
+            <svg id="winMaxSvg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
           </button>
-          <button class="win-btn win-close" id="btnWinClose" type="button" aria-label="Hide to tray">
+          <button class="win-btn win-close" id="btnWinClose" type="button" data-i18n-title="tip_close" title="Close" aria-label="Close">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
@@ -50,14 +50,15 @@
     </header>
 
     <div class="workspace">
-      <aside class="sidebar">
+      <div class="sidebar-scrim" id="sidebarScrim"></div>
+      <aside class="sidebar" id="sidebar">
         <div class="brand-block">
           <div class="brand-logo-wrap">
-            <img id="bodyIcon" src="/icon.png" alt="STORM" class="brand-logo"/>
+            <img id="bodyIcon" src="/icon.png" alt="STORM TRANSLATE GAMES AGENT" class="brand-logo"/>
           </div>
           <div class="brand-copy">
-            <div class="brand-title"><span class="brand-storm">STORM</span> TG AGENT</div>
-            <div class="brand-subtitle" id="rulesStatsSub">3400 | 47 | 222</div>
+            <div class="brand-title"><span class="brand-storm">STORM</span> TRANSLATE GAMES AGENT</div>
+            <div class="brand-subtitle" id="rulesStatsSub" data-i18n="brand_sub_short">Аудит QA и локализация игр</div>
           </div>
         </div>
 
@@ -69,39 +70,39 @@
         <!-- QA Navigation -->
         <nav class="nav-group" id="navGroupQa">
           <button class="nav-pill active" data-tab="overview" type="button">
-            <svg class="ico-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z" fill="var(--ico-cyan)" fill-opacity="0.28" stroke="var(--ico-cyan)"/><path d="M2 12l10 5 10-5" stroke="var(--ico-sky)"/><path d="M2 17l10 5 10-5" stroke="var(--ico-indigo)"/></svg>
             <span data-i18n="nav_overview">Проверка</span>
           </button>
           <button class="nav-pill" data-tab="screenshots" type="button">
-            <svg class="ico-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5" fill="var(--ico-amber)" fill-opacity="0.20" stroke="var(--ico-amber)"/><circle cx="8.5" cy="8.5" r="1.8" fill="var(--ico-orange)" stroke="var(--ico-orange)"/><path d="M21 15l-5-5L5 21" stroke="var(--ico-emerald)"/></svg>
             <span data-i18n="nav_screenshots">Скриншоты</span>
             <span class="nav-badge" id="badgeShots">0</span>
           </button>
           <button class="nav-pill" data-tab="issues" type="button">
-            <svg class="ico-rose" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" fill="var(--ico-rose)" fill-opacity="0.26" stroke="var(--ico-rose)"/><line x1="12" y1="9" x2="12" y2="13" stroke="var(--ico-amber)" stroke-width="2.2"/><circle cx="12" cy="17" r="0.8" fill="var(--ico-amber)" stroke="var(--ico-amber)"/></svg>
             <span data-i18n="nav_issues">Проблемы</span>
             <span class="nav-badge nav-badge-err" id="badgeIssues">0</span>
           </button>
           <button class="nav-pill" data-tab="gates" type="button">
-            <svg class="ico-emerald" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="var(--ico-emerald)" fill-opacity="0.24" stroke="var(--ico-emerald)"/><path d="m9 12 2 2 4-4" stroke="var(--ico-cyan)" stroke-width="2.2"/></svg>
             <span data-i18n="nav_gates">Гейты и 43D</span>
             <span class="nav-badge" id="badgeLevel">Q0</span>
           </button>
           <button class="nav-pill" data-tab="library" type="button">
-            <svg class="ico-violet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke="var(--ico-pink)"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" fill="var(--ico-violet)" fill-opacity="0.24" stroke="var(--ico-violet)"/><line x1="9" y1="8" x2="16" y2="8" stroke="var(--ico-cyan)"/></svg>
             <span data-i18n="nav_library">Библиотека</span>
             <span class="nav-badge" id="badgeLib">0</span>
           </button>
           <button class="nav-pill" data-tab="rules" type="button">
-            <svg class="ico-sky" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8" fill="var(--ico-sky)" fill-opacity="0.22" stroke="var(--ico-sky)"/><line x1="21" y1="21" x2="16.65" y2="16.65" stroke="var(--ico-indigo)" stroke-width="2.3"/><line x1="8" y1="11" x2="14" y2="11" stroke="var(--ico-cyan)"/></svg>
             <span data-i18n="nav_rules">Правила</span>
           </button>
           <button class="nav-pill" data-tab="console" type="button">
-            <svg class="ico-lime" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5" fill="var(--ico-lime)" fill-opacity="0.16" stroke="var(--ico-teal)"/><polyline points="6 15 10 11 6 7" stroke="var(--ico-lime)" stroke-width="2.2"/><line x1="12" y1="16" x2="18" y2="16" stroke="var(--ico-amber)"/></svg>
             <span data-i18n="nav_console">Консоль</span>
           </button>
           <button class="nav-pill" id="navGuide" data-tab="guide" type="button">
-            <svg class="ico-indigo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" fill="var(--ico-amber)" fill-opacity="0.22" stroke="var(--ico-amber)"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" fill="var(--ico-orange)" fill-opacity="0.22" stroke="var(--ico-orange)"/></svg>
             <span data-i18n="nav_guide">Инструкция</span>
           </button>
         </nav>
@@ -109,47 +110,47 @@
         <!-- Studio Navigation -->
         <nav class="nav-group hidden" id="navGroupStudio">
           <button class="nav-pill active" data-tab="studioTexts" type="button">
-            <svg class="ico-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="var(--ico-cyan)" fill-opacity="0.20" stroke="var(--ico-cyan)"/><polyline points="14 2 14 8 20 8" stroke="var(--ico-sky)"/><line x1="8" y1="13" x2="16" y2="13" stroke="var(--ico-violet)"/><line x1="8" y1="17" x2="13" y2="17" stroke="var(--ico-indigo)"/></svg>
             <span data-i18n="st_nav_texts">Тексты</span>
             <span class="nav-badge" id="badgeStTexts">0</span>
           </button>
           <button class="nav-pill" data-tab="studioTextures" type="button">
-            <svg class="ico-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 16l5-5 4 4 5-6 4 4"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5" fill="var(--ico-amber)" fill-opacity="0.30" stroke="var(--ico-amber)"/><rect x="13" y="3" width="8" height="8" rx="1.5" fill="var(--ico-pink)" fill-opacity="0.26" stroke="var(--ico-pink)"/><rect x="3" y="13" width="8" height="8" rx="1.5" fill="var(--ico-cyan)" fill-opacity="0.26" stroke="var(--ico-cyan)"/><rect x="13" y="13" width="8" height="8" rx="1.5" fill="var(--ico-emerald)" fill-opacity="0.26" stroke="var(--ico-emerald)"/></svg>
             <span data-i18n="st_nav_textures">Текстуры</span>
             <span class="nav-badge" id="badgeStTex">0</span>
           </button>
           <button class="nav-pill" data-tab="studioMedia" type="button">
-            <svg class="ico-rose" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5" fill="var(--ico-rose)" fill-opacity="0.20" stroke="var(--ico-rose)"/><polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="var(--ico-amber)" fill-opacity="0.45" stroke="var(--ico-amber)"/></svg>
             <span data-i18n="st_nav_media">Ролики и субтитры</span>
             <span class="nav-badge" id="badgeStMedia">0</span>
           </button>
           <button class="nav-pill" data-tab="studioRe" type="button">
-            <svg class="ico-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2" fill="var(--ico-indigo)" fill-opacity="0.24" stroke="var(--ico-indigo)"/><rect x="9" y="9" width="6" height="6" fill="var(--ico-cyan)" fill-opacity="0.34" stroke="var(--ico-cyan)"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" stroke="var(--ico-sky)"/></svg>
             <span data-i18n="st_nav_re">Анализ / RE</span>
             <span class="nav-badge" id="badgeStRe">0</span>
           </button>
           <button class="nav-pill" data-tab="studioProtections" type="button">
-            <svg class="ico-violet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" fill="var(--ico-violet)" fill-opacity="0.24" stroke="var(--ico-violet)"/><path d="M7 11V7a5 5 0 0 1 10 0v4" stroke="var(--ico-amber)"/><circle cx="12" cy="16.5" r="1.4" fill="var(--ico-cyan)" stroke="var(--ico-cyan)"/></svg>
             <span data-i18n="st_nav_region">Защита и регион</span>
             <span class="nav-badge" id="badgeStRegion">0</span>
           </button>
           <button class="nav-pill" data-tab="studioBugs" type="button">
-            <svg class="ico-emerald" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="6"/><path d="M9 7V5a3 3 0 0 1 6 0v2"/><path d="M4 13h2M18 13h2M6 9l2 2M18 9l-2 2M6 17l2-2M18 17l-2-2"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="14" rx="5.5" ry="6.5" fill="var(--ico-emerald)" fill-opacity="0.24" stroke="var(--ico-emerald)"/><path d="M9 7V5a3 3 0 0 1 6 0v2" stroke="var(--ico-lime)"/><path d="M4 13h2.5M17.5 13H20M5.5 9l2.5 2M18.5 9l-2.5 2M5.5 18l2.5-2M18.5 18l-2.5-2" stroke="var(--ico-teal)"/></svg>
             <span data-i18n="st_nav_bugs">Баги оригинала</span>
             <span class="nav-badge" id="badgeStBugs">0</span>
           </button>
           <button class="nav-pill" data-tab="studioBranches" type="button">
-            <svg class="ico-sky" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><path d="M6 8v8M18 8c0 4-6 3-12 6"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.2" fill="var(--ico-sky)" fill-opacity="0.32" stroke="var(--ico-sky)"/><circle cx="18" cy="6" r="2.2" fill="var(--ico-pink)" fill-opacity="0.32" stroke="var(--ico-pink)"/><circle cx="6" cy="18" r="2.2" fill="var(--ico-emerald)" fill-opacity="0.32" stroke="var(--ico-emerald)"/><path d="M6 8.2v7.6M18 8.2c0 4-6 3-12 6" stroke="var(--ico-indigo)"/></svg>
             <span data-i18n="st_nav_branches">Ветки и история</span>
             <span class="nav-badge" id="badgeStBranches">1</span>
           </button>
           <button class="nav-pill" data-tab="library" type="button">
-            <svg class="ico-lime" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke="var(--ico-pink)"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" fill="var(--ico-violet)" fill-opacity="0.24" stroke="var(--ico-violet)"/><line x1="9" y1="8" x2="16" y2="8" stroke="var(--ico-cyan)"/></svg>
             <span data-i18n="nav_library">Библиотека</span>
             <span class="nav-badge" id="badgeLibStudio">0</span>
           </button>
           <button class="nav-pill" data-tab="guide" type="button">
-            <svg class="ico-indigo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" fill="var(--ico-amber)" fill-opacity="0.22" stroke="var(--ico-amber)"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" fill="var(--ico-orange)" fill-opacity="0.22" stroke="var(--ico-orange)"/></svg>
             <span data-i18n="nav_guide">Инструкция</span>
           </button>
         </nav>
@@ -161,6 +162,7 @@
         <div class="sidebar-history" id="sidebarHistory"></div>
 
         <div class="sidebar-footer">
+          <div class="sidebar-status-card" id="sidebarStatusCard"></div>
           <button class="btn-3d btn-primary full-width" id="btnPickFolderSide" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
             <span data-i18n="btn_check_game">Выбрать игру</span>
@@ -222,7 +224,7 @@
         <section class="tab-view active" id="tabOverview">
           <div class="hero-dropzone" id="heroDropzone">
             <div class="drop-icon-ring">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" fill="var(--ico-violet)" fill-opacity="0.22" stroke="var(--ico-violet)"/><polyline points="17 8 12 3 7 8" stroke="var(--ico-cyan)"/><line x1="12" y1="3" x2="12" y2="15" stroke="var(--ico-sky)"/></svg>
             </div>
             <h1 class="hero-title" data-i18n="drop_title">Перетащите любую игру</h1>
             <p class="hero-sub" data-i18n="drop_sub">Поддерживаются все платформы, все движки и все форматы файлов. Полная тихая фоновая проверка, разбор текста, текстур, субтитров, снятие защиты и фиксы 1G.</p>
@@ -521,38 +523,7 @@
         </section>
 
         <section class="tab-view" id="tabGuide">
-          <div class="guide-shell">
-            <div class="guide-head">
-              <div>
-                <h2 class="page-title" data-i18n="guide_title">Интерактивная инструкция</h2>
-                <div class="page-sub" data-i18n="guide_sub">Краткое руководство по всем режимам (F1, стрелки)</div>
-              </div>
-              <button class="btn-3d btn-primary btn-sm" id="btnGuideJump" type="button" data-i18n="guide_jump">Перейти к проверке</button>
-            </div>
-            <div class="guide-steps-grid" id="guideStepsGrid">
-              <div class="guide-card active" data-guide-step="0">
-                <h4 data-i18n="guide_s1_t">1. Аудит QA (Q16 Absolute)</h4>
-                <p data-i18n="guide_s1_d">Перетащите папку проекта, ROM, ISO, CHD, архив или папку пачки игр.</p>
-              </div>
-              <div class="guide-card" data-guide-step="1">
-                <h4 data-i18n="guide_s2_t">2. Studio, CAT и VWF</h4>
-                <p data-i18n="guide_s2_d">Правка текста, текстур (1x-12x), субтитров, TM/Глоссария и VWF.</p>
-              </div>
-              <div class="guide-card" data-guide-step="2">
-                <h4 data-i18n="guide_s3_t">3. Анализ / RE</h4>
-                <p data-i18n="guide_s3_d">Карты банков, таблицы указателей, дизассемблеры, IPS/BPS/UPS и Diff.</p>
-              </div>
-              <div class="guide-card" data-guide-step="3">
-                <h4 data-i18n="guide_s4_t">4. Экспорт и пакеты правок</h4>
-                <p data-i18n="guide_s4_d">Копируйте отчеты со скриншотами или сохраняйте в qa/fix_packets/.</p>
-              </div>
-            </div>
-            <div class="guide-nav-row">
-              <button class="btn-3d btn-ghost btn-sm" id="btnGuidePrev" type="button" data-i18n="guide_prev">Назад</button>
-              <span class="pill-tag tabular" id="guideStepCounter">1 / 4</span>
-              <button class="btn-3d btn-primary btn-sm" id="btnGuideNext" type="button" data-i18n="guide_next">Далее</button>
-            </div>
-          </div>
+          <div id="guideViewRoot"></div>
         </section>
       </main>
       </div>
@@ -560,7 +531,7 @@
     <footer class="statusbar" id="statusBar">
       <div class="sb-left">
         <span class="sb-dot" id="sbDot"></span>
-        <span class="sb-brand" id="sbBrand">STORM TRANSLATE GAMES AGENT 2.6.1</span>
+        <span class="sb-brand" id="sbBrand">STORM TRANSLATE GAMES AGENT 2.6.2</span>
         <span id="sbStateText" data-i18n="sb_ready">Готов</span>
       </div>
       <div class="sb-center" id="sbSummary" data-i18n="sb_rules">Q16 / 47G / 3400</div>
@@ -572,7 +543,7 @@
   <div class="drag-overlay hidden" id="dragOverlay">
     <div class="drag-overlay-card">
       <div class="drop-icon-ring big">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" fill="var(--ico-cyan)" fill-opacity="0.24" stroke="var(--ico-cyan)"/><polyline points="17 8 12 3 7 8" stroke="var(--ico-amber)"/><line x1="12" y1="3" x2="12" y2="15" stroke="var(--ico-emerald)"/></svg>
       </div>
       <div class="drag-overlay-title" data-i18n="drop_release">Отпустите для запуска</div>
       <div class="drag-overlay-sub" data-i18n="drop_release_sub">Любая игра, папка, файл или скриншоты</div>
@@ -594,9 +565,6 @@
           <button class="filter-chip hidden" id="lbBtnDiff" data-lb-mode="diff" type="button">Diff</button>
           <button class="filter-chip" id="lbBtnDraw" type="button" data-i18n="lb_draw">+ Рамка</button>
           <button class="btn-3d btn-ghost btn-sm" id="lbBtnCopyPng" type="button" data-i18n="copy_png">PNG</button>
-          <button class="btn-icon-sm" data-close-modal="lightboxModal" type="button">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-          </button>
         </div>
       </div>
       <div class="lb-body">
@@ -619,6 +587,7 @@
           <div id="lbIssueList" class="lb-issues"></div>
         </aside>
       </div>
+      <div class="modal-foot" style="justify-content:center;padding:10px 0 0;background:transparent;"><button class="btn-3d btn-ghost btn-sm" data-close-modal="lightboxModal" type="button" data-i18n="btn_close">Закрыть</button></div>
     </div>
   </div>
 
@@ -648,9 +617,6 @@
           <button class="btn-3d btn-ghost btn-sm" id="texEdUndoBtn" type="button" data-i18n="undo_short">Назад</button>
           <button class="btn-3d btn-ghost btn-sm" id="texEdRedoBtn" type="button" data-i18n="redo_short">Повтор</button>
           <button class="btn-3d btn-primary btn-sm" id="texEdSaveBtn" type="button" data-i18n="save">Сохранить</button>
-          <button class="btn-icon-sm" data-close-modal="texEditorModal" type="button">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-          </button>
         </div>
       </div>
       <div class="tex-ed-palette" id="texEdPaletteBar"></div>
@@ -665,6 +631,7 @@
         <input class="storm-input" id="texEdTextInput" type="text" data-i18n-placeholder="tool_text_ph" placeholder="Текст для нанесения..."/>
         <button class="btn-3d btn-ghost btn-sm" id="texEdZoomBtn" type="button">Zoom 3x</button>
       </div>
+      <div class="modal-foot" style="justify-content:center;padding:10px 0 0;background:transparent;"><button class="btn-3d btn-ghost btn-sm" data-close-modal="texEditorModal" type="button" data-i18n="btn_close">Закрыть</button></div>
     </div>
   </div>
 
@@ -676,9 +643,6 @@
           <h3 class="modal-title" data-i18n="tr_modal_title">Встроенный переводчик игр</h3>
           <div class="modal-sub" id="trEngineInfo"></div>
         </div>
-        <button class="btn-icon-sm" data-close-modal="translateModal" type="button">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
       <div class="form-row">
         <label class="form-label" data-i18n="tr_scope_label">Область перевода</label>
@@ -714,7 +678,8 @@
         </div>
         <div class="progress-track"><div class="progress-fill" id="trProgressFill" style="width:0%"></div></div>
       </div>
-      <div class="modal-actions">
+      <div class="modal-actions modal-actions-center">
+        <button class="btn-3d btn-ghost" data-close-modal="translateModal" type="button" data-i18n="cancel">Отмена</button>
         <button class="btn-3d btn-ghost" id="btnTrOpenSettings" type="button" data-i18n="settings_short">Настройки</button>
         <button class="btn-3d btn-ghost hidden" id="btnTrCancel" type="button" data-i18n="cancel">Отмена</button>
         <button class="btn-3d btn-primary" id="btnTrStart" type="button" data-i18n="tr_start_btn">Перевести</button>
@@ -730,9 +695,6 @@
           <h3 class="modal-title" data-i18n="st_rel_title">Относительный поиск таблицы символов (.TBL)</h3>
           <div class="modal-sub" data-i18n="st_rel_hint">Находит нестандартную кодировку ROM по слову или автоматически и создает .TBL</div>
         </div>
-        <button class="btn-icon-sm" data-close-modal="relSearchModal" type="button">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
       <div class="search-row">
         <input class="storm-input" id="relSearchInput" type="text" data-i18n-placeholder="st_rel_ph" placeholder="CONTINUE, START, СТАТУС..."/>
@@ -740,6 +702,7 @@
         <button class="btn-3d btn-cyan btn-sm" id="btnRelAuto" type="button" data-i18n="st_rel_auto">Авто-поиск</button>
       </div>
       <div id="relSearchResults" class="rel-results"></div>
+      <div class="modal-foot" style="justify-content:center;padding:10px 0 0;background:transparent;"><button class="btn-3d btn-ghost btn-sm" data-close-modal="relSearchModal" type="button" data-i18n="btn_close">Закрыть</button></div>
     </div>
   </div>
 
@@ -748,9 +711,6 @@
     <div class="modal-card">
       <div class="modal-head">
         <h3 class="modal-title" data-i18n="st_find_replace">Найти и заменить</h3>
-        <button class="btn-icon-sm" data-close-modal="findReplModal" type="button">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
       <div class="form-row"><label class="form-label" data-i18n="find_label">Найти</label><input class="storm-input" id="frFind" type="text"/></div>
       <div class="form-row"><label class="form-label" data-i18n="repl_label">Заменить на</label><input class="storm-input" id="frRepl" type="text"/></div>
@@ -777,9 +737,6 @@
     <div class="modal-card">
       <div class="modal-head">
         <h3 class="modal-title" data-i18n="st_commit_title">Сохранить контрольную точку</h3>
-        <button class="btn-icon-sm" data-close-modal="commitModal" type="button">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
       <input class="storm-input" id="commitMsgInput" type="text" data-i18n-placeholder="st_commit_ph" placeholder="Описание изменений..."/>
       <div class="modal-actions">
@@ -797,9 +754,6 @@
           <h3 class="modal-title" data-i18n="ann_modal_title">Добавить ручную метку</h3>
           <div class="modal-sub" id="annBboxMeta"></div>
         </div>
-        <button class="btn-icon-sm" data-close-modal="annotationModal" type="button">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
       <div class="form-row">
         <label class="form-label" data-i18n="ann_modal_label">Описание ошибки</label>
@@ -817,9 +771,6 @@
     <div class="modal-card">
       <div class="modal-head">
         <h3 class="modal-title" id="ruleModalTitle">STORM</h3>
-        <button class="btn-icon-sm" data-close-modal="ruleModal" type="button">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
       <pre class="rule-detail-pre" id="ruleModalBody"></pre>
       <div class="modal-actions">
@@ -837,23 +788,26 @@
       <div class="m-resize m-resize-e" data-resize="e"></div>
       <div class="m-resize m-resize-se" data-resize="se"></div>
       <div class="modal-head">
-        <h3 class="modal-title" data-i18n="settings_title">Настройки STORM TRANSLATE GAMES AGENT</h3>
+        <h3 class="modal-title modal-title-ico">
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke="var(--ico-violet)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.84 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" fill="var(--ico-violet)" fill-opacity="0.24"/><circle cx="12" cy="12" r="3" fill="var(--ico-cyan)" fill-opacity="0.35" stroke="var(--ico-cyan)"/></svg>
+          <span data-i18n="settings_title">Настройки STORM TRANSLATE GAMES AGENT</span>
+        </h3>
       </div>
       <div class="modal-tabs" id="settingsTabs">
         <button class="modal-tab-btn active" data-spane="spAppearance" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" fill="var(--ico-pink)" fill-opacity="0.22" stroke="var(--ico-pink)"/><circle cx="8" cy="10" r="1.4" fill="var(--ico-amber)" stroke="none"/><circle cx="12" cy="6.8" r="1.4" fill="var(--ico-cyan)" stroke="none"/><circle cx="16.5" cy="9.5" r="1.4" fill="var(--ico-emerald)" stroke="none"/><circle cx="8.8" cy="15" r="1.4" fill="var(--ico-violet)" stroke="none"/></svg>
           <span data-i18n="tab_appearance">Оформление</span>
         </button>
         <button class="modal-tab-btn" data-spane="spSystem" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14" stroke="var(--ico-cyan)"/><line x1="4" y1="10" x2="4" y2="3" stroke="var(--ico-cyan)"/><line x1="12" y1="21" x2="12" y2="12" stroke="var(--ico-emerald)"/><line x1="12" y1="8" x2="12" y2="3" stroke="var(--ico-emerald)"/><line x1="20" y1="21" x2="20" y2="16" stroke="var(--ico-amber)"/><line x1="20" y1="12" x2="20" y2="3" stroke="var(--ico-amber)"/><line x1="1" y1="14" x2="7" y2="14" stroke="var(--ico-sky)"/><line x1="9" y1="8" x2="15" y2="8" stroke="var(--ico-lime)"/><line x1="17" y1="16" x2="23" y2="16" stroke="var(--ico-orange)"/></svg>
           <span data-i18n="tab_system">Система</span>
         </button>
         <button class="modal-tab-btn" data-spane="spBackup" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3" fill="var(--ico-emerald)" fill-opacity="0.26" stroke="var(--ico-emerald)"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" stroke="var(--ico-teal)"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" fill="var(--ico-teal)" fill-opacity="0.16" stroke="var(--ico-sky)"/></svg>
           <span data-i18n="tab_backup">Резервная копия</span>
         </button>
         <button class="modal-tab-btn" data-spane="spAbout" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" fill="var(--ico-indigo)" fill-opacity="0.24" stroke="var(--ico-indigo)"/><line x1="12" y1="16" x2="12" y2="12" stroke="var(--ico-cyan)" stroke-width="2.2"/><circle cx="12" cy="8" r="0.9" fill="var(--ico-cyan)" stroke="var(--ico-cyan)"/></svg>
           <span data-i18n="tab_about">О программе</span>
         </button>
       </div>
@@ -863,61 +817,138 @@
           <div class="settings-section-card">
             <div class="settings-grid">
               <div class="form-row">
-                <label class="form-label" data-i18n="setting_language">Язык интерфейса</label>
+                <label class="form-label form-label-ico">
+                  <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6" stroke="var(--ico-sky)"/><path d="m4 14 6-6 2-3" stroke="var(--ico-sky)"/><path d="M2 5h12" stroke="var(--ico-cyan)"/><path d="M7 2h1" stroke="var(--ico-cyan)"/><path d="m22 22-5-10-5 10" stroke="var(--ico-violet)"/><path d="M14 18h6" stroke="var(--ico-pink)"/></svg>
+                  <span data-i18n="setting_language">Язык интерфейса</span>
+                </label>
                 <select class="storm-select" id="setLang"></select>
               </div>
               <div class="form-row">
-                <label class="form-label" data-i18n="setting_scale">Масштаб интерфейса</label>
+                <label class="form-label form-label-ico">
+                  <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8" fill="var(--ico-teal)" fill-opacity="0.22" stroke="var(--ico-teal)"/><line x1="21" y1="21" x2="16.65" y2="16.65" stroke="var(--ico-emerald)"/><line x1="11" y1="8" x2="11" y2="14" stroke="var(--ico-cyan)"/><line x1="8" y1="11" x2="14" y2="11" stroke="var(--ico-cyan)"/></svg>
+                  <span data-i18n="setting_scale">Масштаб интерфейса</span>
+                </label>
                 <select class="storm-select" id="setScale">
-                  <option value="auto">Auto</option><option value="85">85%</option><option value="100">100%</option>
-                  <option value="110">110%</option><option value="125">125%</option><option value="150">150%</option>
+                  <option value="auto" data-i18n="scale_auto">Авто</option>
+                  <option value="75">75%</option>
+                  <option value="85">85%</option>
+                  <option value="100">100%</option>
+                  <option value="115">115%</option>
+                  <option value="125">125%</option>
+                  <option value="150">150%</option>
+                  <option value="175">175%</option>
+                  <option value="200">200%</option>
                 </select>
               </div>
             </div>
           </div>
 
-          <div class="settings-section-card">
-            <div class="prev-head">
-              <span class="settings-section-title" data-i18n="prev_title">Живой предпросмотр</span>
-              <span class="prev-badge" id="previewStateBadge" data-i18n="prev_saved">Сохранено</span>
+          <div class="settings-section-card" id="appearancePreviewWrap">
+            <div class="settings-section-head">
+              <span class="settings-section-title form-label-ico">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" fill="var(--ico-indigo)" fill-opacity="0.24" stroke="var(--ico-indigo)"/><line x1="8" y1="21" x2="16" y2="21" stroke="var(--ico-cyan)"/><line x1="12" y1="17" x2="12" y2="21" stroke="var(--ico-cyan)"/></svg>
+                <span data-i18n="prev_title">Живой предпросмотр</span>
+              </span>
+              <span class="preview-state-badge" id="previewStateBadge">MIDNIGHT - #8B5CF6 - Century Gothic</span>
             </div>
-            <div class="appearance-preview" id="appearancePreview">
-              <div class="prev-head">
-                <strong>STORM TRANSLATE GAMES AGENT</strong>
-                <span class="prev-badge" id="prevAccentLabel">Q16</span>
+            <div class="appearance-preview-card" id="appearancePreview" data-preview-theme="midnight">
+              <div class="ap-titlebar">
+                <div class="ap-tb-left">
+                  <span class="ap-logo-dot"></span>
+                  <span>STORM TRANSLATE GAMES AGENT</span>
+                  <span class="ap-live-pill" data-i18n="status_ready">ГОТОВ</span>
+                </div>
+                <div class="ap-win-dots"><span></span><span></span><span></span></div>
               </div>
-              <div class="prev-row">
-                <span data-i18n="prev_sample">Q16 Absolute - 47 Гейтов / 43D</span>
-                <div class="prev-bar"><div class="prev-bar-fill"></div></div>
+              <div class="ap-body">
+                <div class="ap-sidebar">
+                  <span class="ap-nav active"><span class="ap-nav-dot"></span><span data-i18n="nav_overview">Проверка</span></span>
+                  <span class="ap-nav"><span class="ap-nav-dot"></span><span data-i18n="nav_gates">Гейты и 43D</span></span>
+                </div>
+                <div class="ap-main">
+                  <div class="ap-main-top">
+                    <div>
+                      <div class="ap-eyebrow" data-i18n="sb_stat_std">СТАНДАРТ</div>
+                      <div class="ap-timer tabular">Q16 Absolute</div>
+                    </div>
+                    <span class="ap-font-sample" id="previewFontSample">Century Gothic</span>
+                  </div>
+                  <div class="ap-bar-track"><div class="ap-bar-fill"></div></div>
+                  <div class="ap-actions">
+                    <div class="ap-btn-group">
+                      <span class="ap-btn-primary" data-i18n="prev_btn_apply">Применить</span>
+                      <span class="ap-btn-ghost" data-i18n="prev_btn_more">Подробнее</span>
+                    </div>
+                    <span class="ap-meta tabular" data-i18n="prev_sample">Q16 Absolute - 47 Гейтов / 43D</span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
           <div class="settings-section-card">
-            <label class="form-label" data-i18n="setting_theme">Тема оформления</label>
-            <div class="theme-chips" id="themeChips"></div>
+            <div class="form-row">
+              <label class="form-label form-label-ico">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" fill="var(--ico-amber)" fill-opacity="0.28" stroke="var(--ico-amber)"/><path d="M19 3v4" stroke="var(--ico-violet)"/><path d="M21 5h-4" stroke="var(--ico-sky)"/></svg>
+                <span data-i18n="setting_theme">Тема оформления</span>
+              </label>
+              <div class="theme-chips" id="themeChips"></div>
+            </div>
           </div>
 
           <div class="settings-section-card">
-            <label class="form-label" data-i18n="setting_accent">Акцентный цвет</label>
-            <div class="accent-dots" id="accentDots"></div>
-            <label class="form-label" style="margin-top:8px;" data-i18n="setting_font">Шрифт</label>
-            <div class="font-pills" id="fontPills"></div>
+            <div class="form-row">
+              <label class="form-label form-label-ico">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" fill="var(--ico-pink)" fill-opacity="0.30" stroke="var(--ico-pink)"/><path d="M9.5 14.5a3 3 0 0 0 3 2.5" stroke="var(--ico-cyan)" stroke-width="1.8"/></svg>
+                <span data-i18n="setting_accent">Акцентный цвет</span>
+              </label>
+              <div class="accent-dots" id="accentDots"></div>
+            </div>
+            <div class="form-row">
+              <label class="form-label form-label-ico">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7" stroke="var(--ico-orange)"/><line x1="9" y1="20" x2="15" y2="20" stroke="var(--ico-rose)"/><line x1="12" y1="4" x2="12" y2="20" stroke="var(--ico-amber)"/></svg>
+                <span data-i18n="setting_font">Шрифт</span>
+              </label>
+              <div class="font-pills" id="fontPills"></div>
+            </div>
           </div>
         </div>
 
         <!-- SYSTEM -->
         <div id="spSystem" class="settings-pane">
           <div class="settings-section-card">
-            <div class="settings-section-title" data-i18n="sys_common_title">Основные параметры системы</div>
-            <label class="toggle-label"><input type="checkbox" id="setCloseToTray"/> <span data-i18n="setting_close_to_tray">Сворачивать в трей при закрытии</span></label>
-            <label class="toggle-label"><input type="checkbox" id="setAutoUpdates"/> <span data-i18n="setting_auto_updates">Тихо проверять обновления при запуске</span></label>
-            <label class="toggle-label"><input type="checkbox" id="setAlwaysOnTop"/> <span data-i18n="setting_top">Поверх всех окон</span></label>
+            <div class="settings-section-head">
+              <span class="settings-section-title form-label-ico">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2" fill="var(--ico-emerald)" fill-opacity="0.20" stroke="var(--ico-emerald)"/><rect x="9" y="9" width="6" height="6" fill="var(--ico-lime)" fill-opacity="0.32" stroke="var(--ico-lime)"/><line x1="9" y1="1" x2="9" y2="4" stroke="var(--ico-cyan)"/><line x1="15" y1="1" x2="15" y2="4" stroke="var(--ico-cyan)"/><line x1="9" y1="20" x2="9" y2="23" stroke="var(--ico-cyan)"/><line x1="15" y1="20" x2="15" y2="23" stroke="var(--ico-cyan)"/><line x1="20" y1="9" x2="23" y2="9" stroke="var(--ico-cyan)"/><line x1="20" y1="14" x2="23" y2="14" stroke="var(--ico-cyan)"/><line x1="1" y1="9" x2="4" y2="9" stroke="var(--ico-cyan)"/><line x1="1" y1="14" x2="4" y2="14" stroke="var(--ico-cyan)"/></svg>
+                <span data-i18n="sys_common_title">Основные параметры системы</span>
+              </span>
+            </div>
+            <div class="toggle-stack">
+              <label class="toggle-label"><input type="checkbox" id="setCloseToTray"/> <span data-i18n="setting_close_to_tray">Сворачивать в трей при закрытии</span></label>
+              <label class="toggle-label"><input type="checkbox" id="setAutoUpdates"/> <span data-i18n="setting_auto_updates">Тихо проверять обновления при запуске</span></label>
+              <label class="toggle-label"><input type="checkbox" id="setAlwaysOnTop"/> <span data-i18n="setting_top">Поверх всех окон</span></label>
+            </div>
+            <div class="sys-btn-row">
+              <button class="btn-3d btn-primary btn-sm" id="btnSetCheckUpd" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+                <span data-i18n="btn_check_updates">Проверить обновления</span>
+              </button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnOpenDataDirSys" type="button">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="var(--ico-amber)" fill-opacity="0.26" stroke="var(--ico-amber)"/></svg>
+                <span data-i18n="backup_open_dir">Открыть папку данных</span>
+              </button>
+            </div>
+            <div class="sys-path-line" id="sysDataDirLine"></div>
             <div style="font-size:11.5px;color:var(--muted);" data-i18n="setting_silent_bg">Тихий фоновый режим без перехвата фокуса (#3052)</div>
           </div>
 
           <div class="settings-section-card">
-            <div class="settings-section-title">STORM TRANSLATE GAMES AGENT</div>
+            <div class="settings-section-head">
+              <span class="settings-section-title form-label-ico">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="var(--ico-cyan)"/></svg>
+                <span>STORM TRANSLATE GAMES AGENT</span>
+              </span>
+            </div>
             <div class="settings-grid">
               <div class="form-row">
                 <label class="form-label" data-i18n="setting_target_level">Целевой уровень</label>
@@ -1026,13 +1057,36 @@
         <!-- BACKUP -->
         <div id="spBackup" class="settings-pane">
           <div class="settings-section-card">
-            <div class="settings-section-title" data-i18n="backup_common_title">Резервное копирование</div>
-            <p style="font-size:12.5px;color:var(--muted);line-height:1.5;" data-i18n="backup_desc_tga">Экспорт и импорт настроек программы в JSON. Зашифрованный DPAPI API-ключ исключен из файла ради безопасности.</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn-3d btn-primary btn-sm" id="btnExportBackup" type="button" data-i18n="backup_export">Экспортировать настройки</button>
-              <button class="btn-3d btn-ghost btn-sm" id="btnImportBackup" type="button" data-i18n="backup_import">Импортировать настройки</button>
-              <button class="btn-3d btn-ghost btn-sm" id="btnOpenDataDir" type="button" data-i18n="backup_open_dir">Открыть папку данных</button>
+            <div class="settings-section-head">
+              <span class="settings-section-title form-label-ico">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="var(--ico-emerald)" fill-opacity="0.22" stroke="var(--ico-emerald)"/><path d="m9 12 2 2 4-4" stroke="var(--ico-cyan)" stroke-width="2.2"/></svg>
+                <span data-i18n="backup_common_title">Резервное копирование</span>
+              </span>
             </div>
+            <div class="sys-btn-row">
+              <button class="btn-3d btn-primary btn-sm" id="btnExportBackup" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span data-i18n="backup_export">Экспортировать настройки</span>
+              </button>
+              <button class="btn-3d btn-emerald btn-sm" id="btnImportBackup" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span data-i18n="backup_import">Импортировать настройки</span>
+              </button>
+              <button class="btn-3d btn-ghost btn-sm" id="btnOpenDataDir" type="button">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="var(--ico-amber)" fill-opacity="0.26" stroke="var(--ico-amber)"/></svg>
+                <span data-i18n="backup_open_dir">Открыть папку данных</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="settings-section-card">
+            <div class="settings-section-head">
+              <span class="settings-section-title form-label-ico">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2" fill="var(--ico-sky)" fill-opacity="0.28" stroke="var(--ico-sky)"/><polyline points="2 12 12 17 22 12" stroke="var(--ico-violet)"/><polyline points="2 17 12 22 22 17" stroke="var(--ico-pink)"/></svg>
+                <span data-i18n="backup_app_title">Состав данных STORM TRANSLATE GAMES AGENT</span>
+              </span>
+            </div>
+            <p style="font-size:12.5px;color:var(--muted);line-height:1.5;" data-i18n="backup_desc_tga">Экспорт и импорт настроек программы в JSON. Зашифрованный DPAPI API-ключ исключен из файла ради безопасности.</p>
           </div>
         </div>
 
@@ -1042,7 +1096,7 @@
             <img id="aboutIcon" class="about-icon" src="/icon.png" alt="STORM TRANSLATE GAMES AGENT"/>
             <div style="min-width:0">
               <div class="about-title"><span class="brand-storm">STORM</span> TRANSLATE GAMES AGENT</div>
-              <div id="aboutVersion" class="about-ver tabular">2.6.1</div>
+              <div id="aboutVersion" class="about-ver tabular">2.6.2</div>
               <div id="aboutDesc" class="about-desc" data-i18n="about_desc">Универсальный комбайн на Rust для аудита локализаций Q16 Absolute, разбора игр, CAT-перевода и обратной разработки.</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
                 <button id="btnCheckUpdatesAbout" class="btn-3d btn-primary btn-sm" type="button" data-i18n="btn_check_updates">Проверить обновления</button>
@@ -1064,42 +1118,81 @@
     </div>
   </div>
 
-  <!-- Update Modal -->
+  <!-- Canonical 560px STORM Update Modal (Laws 9, 53, 56, 59, 63) -->
   <div class="modal-backdrop hidden" id="updateModal">
     <div class="modal-card storm-upd-modal">
       <div class="storm-upd-head">
-        <img class="storm-upd-icon" src="/icon.png" alt=""/>
-        <div>
+        <div class="storm-upd-icon-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        </div>
+        <div class="storm-upd-title-col">
           <h3 data-i18n="upd_title">Доступно обновление</h3>
-          <span>STORM TRANSLATE GAMES AGENT</span>
+          <span class="storm-upd-sub">STORM TRANSLATE GAMES AGENT</span>
         </div>
       </div>
-      <div class="storm-upd-ver-card">
-        <div><small data-i18n="upd_cur">ТЕКУЩАЯ</small><strong id="updCurVer" class="tabular">2.6.1</strong></div>
-        <span class="upd-arrow">-&gt;</span>
-        <div><small data-i18n="upd_new">НОВАЯ</small><strong id="updNewVer" class="tabular">2.6.1</strong></div>
-      </div>
-      <div id="updNotesBox" class="upd-md"></div>
-      <div class="storm-upd-mirrors">
-        <button class="mir-btn active" data-umir="storm" type="button">STORM GAMES WORLD</button>
-        <button class="mir-btn" data-umir="github" type="button">GitHub</button>
-      </div>
-      <div class="upd-prog-wrap hidden" id="updProgWrap"><div class="upd-prog-fill" id="updProgFill"></div></div>
-      <div class="modal-foot" style="justify-content:center;padding:8px 0 0;border:none;background:transparent;">
-        <button class="btn-3d btn-ghost" data-close-modal="updateModal" type="button" data-i18n="btn_close">Закрыть</button>
-        <button class="btn-3d btn-primary" id="btnUpdDownload" type="button" data-i18n="upd_download">Скачать и установить</button>
+      <div class="storm-upd-body">
+        <div class="storm-upd-ver-card">
+          <div class="storm-upd-ver-col">
+            <span class="storm-upd-kicker" data-i18n="upd_cur">ТЕКУЩАЯ</span>
+            <strong class="storm-upd-ver tabular" id="updCurVer">2.6.2</strong>
+          </div>
+          <div class="storm-upd-arrow">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+          </div>
+          <div class="storm-upd-ver-col right">
+            <span class="storm-upd-kicker" data-i18n="upd_new">НОВАЯ</span>
+            <strong class="storm-upd-ver accent tabular" id="updNewVer">2.6.2</strong>
+          </div>
+        </div>
+        <div class="upd-meta-chips" id="updMetaChips"></div>
+        <div class="storm-upd-kicker" data-i18n="upd_whats_new">ЧТО НОВОГО</div>
+        <div id="updNotesBox" class="upd-md"></div>
+        <div class="storm-upd-kicker" data-i18n="upd_source">ИСТОЧНИК ЗАГРУЗКИ</div>
+        <div class="storm-upd-mirrors">
+          <button class="mir-btn" data-umir="github" type="button">GitHub</button>
+          <button class="mir-btn active" data-umir="storm" type="button">STORM GAMES WORLD</button>
+        </div>
+        <div class="storm-upd-prog hidden" id="updProgWrap">
+          <div class="upd-prog-top">
+            <span id="updProgLabel" class="tabular">0%</span>
+            <span id="updProgBytes" class="tabular"></span>
+          </div>
+          <div class="upd-prog-track"><div class="upd-prog-fill" id="updProgFill"></div></div>
+        </div>
+        <button class="btn-3d btn-primary full-width storm-upd-cta" id="btnUpdDownload" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span id="btnUpdDownloadText" data-i18n="upd_download">Обновить</span>
+        </button>
+        <div class="storm-upd-secondary">
+          <button class="btn-3d btn-ghost" id="btnUpdLater" data-close-modal="updateModal" type="button" data-i18n="upd_later">Позже</button>
+          <button class="btn-3d btn-ghost" id="btnUpdSkip" type="button" data-i18n="upd_skip">Пропустить</button>
+        </div>
+        <button class="storm-upd-link-btn" id="btnUpdOpenPage" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          <span data-i18n="upd_open_page">Открыть страницу релиза</span>
+        </button>
       </div>
     </div>
   </div>
 
-  <!-- Exit Confirm Modal -->
+  <!-- Canonical Exit Confirm Modal (Law 56) -->
   <div class="modal-backdrop hidden" id="exitConfirmModal">
-    <div class="modal-card" style="width:min(420px,92vw);padding:20px;display:flex;flex-direction:column;gap:12px;">
-      <h3 class="modal-title" data-i18n="exit_confirm_title">Выйти из STORM TRANSLATE GAMES AGENT?</h3>
-      <p style="font-size:12.5px;color:var(--muted);line-height:1.45;" data-i18n="exit_confirm_desc">Текущие фоновые проверки и задачи будут остановлены.</p>
-      <div style="display:flex;justify-content:center;gap:10px;margin-top:6px;">
+    <div class="modal-card modal-sm storm-exit-modal">
+      <div class="storm-upd-head">
+        <div class="storm-upd-icon-box err">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        </div>
+        <div class="storm-upd-title-col">
+          <h3 data-i18n="exit_confirm_title">Выйти из STORM TRANSLATE GAMES AGENT?</h3>
+          <span class="storm-upd-sub">STORM TRANSLATE GAMES AGENT</span>
+        </div>
+      </div>
+      <div class="storm-upd-body">
+        <p style="font-size:12.5px;color:var(--muted);line-height:1.45;text-align:center;" data-i18n="exit_confirm_desc">Текущие фоновые проверки и задачи будут остановлены.</p>
+      </div>
+      <div class="modal-foot" style="justify-content:center;">
         <button class="btn-3d btn-ghost" data-close-modal="exitConfirmModal" type="button" data-i18n="cancel">Отмена</button>
-        <button class="btn-3d btn-primary" id="btnConfirmExit" type="button" data-i18n="exit_btn">Выход</button>
+        <button class="btn-3d btn-danger" id="btnConfirmExit" type="button" data-i18n="exit_btn">Выход</button>
       </div>
     </div>
   </div>
@@ -1116,9 +1209,6 @@
             <button class="filter-chip" data-cat-tab="qa" type="button" data-i18n="cat_tab_qa">QA и форматы</button>
           </div>
         </div>
-        <button class="btn-icon-sm" data-close-modal="catHubModal" type="button">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
       <div id="catPaneTm" class="cat-pane">
         <div class="chip-group" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
@@ -1170,6 +1260,7 @@
           </div>
         </div>
       </div>
+      <div class="modal-foot" style="justify-content:center;padding:10px 0 0;background:transparent;"><button class="btn-3d btn-ghost btn-sm" data-close-modal="catHubModal" type="button" data-i18n="btn_close">Закрыть</button></div>
     </div>
   </div>
 
@@ -1181,9 +1272,6 @@
           <h3 class="modal-title" data-i18n="vwf_title">Симулятор диалогового окна и VWF</h3>
           <div class="modal-sub" id="vwfRowMeta">-</div>
         </div>
-        <button class="btn-icon-sm" data-close-modal="vwfPreviewModal" type="button">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
       <div class="vwf-controls">
         <select class="storm-select" id="vwfPresetSel" style="height:30px;">
@@ -1210,6 +1298,7 @@
         <div><div class="dossier-k" data-i18n="col_orig">Оригинал</div><div class="stext-orig" id="vwfOrigBox" style="max-height:110px;overflow-y:auto;"></div></div>
         <div><div class="dossier-k" data-i18n="col_tr">Перевод</div><textarea class="stext-input" id="vwfTrEdit" rows="4" style="width:100%;min-height:86px;"></textarea></div>
       </div>
+      <div class="modal-foot" style="justify-content:center;padding:10px 0 0;background:transparent;"><button class="btn-3d btn-ghost btn-sm" data-close-modal="vwfPreviewModal" type="button" data-i18n="btn_close">Закрыть</button></div>
     </div>
   </div>
 
@@ -1220,12 +1309,10 @@
         <h3 class="modal-title" id="buildDiagTitle" data-i18n="bd_title">Диагностика сборки</h3>
         <div class="lb-tools">
           <button class="btn-3d btn-primary btn-sm" id="btnCopyBuildDiag" type="button" data-i18n="bd_copy">Копировать диагностику</button>
-          <button class="btn-icon-sm" data-close-modal="buildDiagModal" type="button">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-          </button>
         </div>
       </div>
       <div id="buildDiagBody" style="display:flex;flex-direction:column;gap:10px;max-height:68vh;overflow-y:auto;"></div>
+      <div class="modal-foot" style="justify-content:center;padding:10px 0 0;background:transparent;"><button class="btn-3d btn-ghost btn-sm" data-close-modal="buildDiagModal" type="button" data-i18n="btn_close">Закрыть</button></div>
     </div>
   </div>
 
@@ -1236,12 +1323,10 @@
         <h3 class="modal-title" data-i18n="open_sheet">Сводный коллаж</h3>
         <div class="lb-tools">
           <button class="btn-3d btn-primary btn-sm" id="btnSheetCopyModal" type="button" data-i18n="copy_sheet">Коллаж</button>
-          <button class="btn-icon-sm" data-close-modal="sheetModal" type="button">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-          </button>
         </div>
       </div>
       <div class="sheet-wrap"><img id="sheetImg" src="" alt=""/></div>
+      <div class="modal-foot" style="justify-content:center;padding:10px 0 0;background:transparent;"><button class="btn-3d btn-ghost btn-sm" data-close-modal="sheetModal" type="button" data-i18n="btn_close">Закрыть</button></div>
     </div>
   </div>
 

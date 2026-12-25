@@ -64,7 +64,10 @@ use crate::models::{
 const API_KEY_SENTINEL: &str = "__DPAPI_STORED__";
 use crate::studio_project::StudioRuntime;
 
-const ICON_PNG_BYTES: &[u8] = include_bytes!("../assets/icon_128.png");
+const ICON_PNG_BYTES: &[u8] = include_bytes!("../assets/icon.png");
+const GUIDE_QA_PNG: &[u8] = include_bytes!("../assets/screenshots/01_qa_overview.png");
+const GUIDE_STUDIO_PNG: &[u8] = include_bytes!("../assets/screenshots/02_studio.png");
+const GUIDE_SETTINGS_PNG: &[u8] = include_bytes!("../assets/screenshots/03_settings_about.png");
 const UI_INDEX_HTML: &str = include_str!("../ui/index.html");
 const UI_STYLES_CSS: &str = include_str!("../ui/styles.css");
 const UI_I18N_JS: &str = include_str!("../ui/i18n.js");
@@ -867,6 +870,7 @@ impl AppController {
             is_portable: storage::is_portable_mode(),
             has_api_key,
             update_info: st.update_info.clone(),
+            data_dir: clean_windows_path(&storage::app_data_dir()),
         }
     }
 
@@ -1031,7 +1035,7 @@ impl AppController {
             st.cancel_flag = Some(Arc::clone(&cancel));
             st.settings.clone()
         };
-        let _ = self.proxy.send_event(UserEvent::TaskbarTooltip(format!("{SHORT_BRAND} - проверка: {}", target.game_title)));
+        let _ = self.proxy.send_event(UserEvent::TaskbarTooltip(APP_NAME.to_string()));
         let ctrl = self.clone();
         self.rt.spawn(async move {
             let final_session = execute_audit_pipeline(target, settings, Some(Arc::clone(&ctrl.media)), cancel, |snap, _log| {
@@ -1056,7 +1060,6 @@ impl AppController {
                 audited_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
                 snapshot_path: clean_windows_path(&storage::session_cache_dir(&final_session.session_id).join("session.json")),
             };
-            let tip = format!("{} - {} ({:.0}/100, ошибок: {})", final_session.game_title, final_session.achieved_level, final_session.overall_score, final_session.summary_error_count);
             let toast_msg = format!("Проверка завершена: {} | {:.0}/100 | ошибок: {}, скриншотов: {}", final_session.achieved_level, final_session.overall_score, final_session.summary_error_count, final_session.screenshots.len());
             {
                 let mut st = ctrl.lock_state();
@@ -1069,7 +1072,7 @@ impl AppController {
                 st.history.insert(0, hist_entry);
                 let _ = storage::save_history(&st.history);
             }
-            let _ = ctrl.proxy.send_event(UserEvent::TaskbarTooltip(tip));
+            let _ = ctrl.proxy.send_event(UserEvent::TaskbarTooltip(APP_NAME.to_string()));
             ctrl.push_state();
             ctrl.send_toast("success", &toast_msg);
         });
@@ -1157,7 +1160,13 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "window_drag" => { let _ = window.drag_window(); }
         "window_minimize" => { window.set_minimized(true); }
-        "window_toggle_maximize" => { window.set_maximized(!window.is_maximized()); }
+        "window_toggle_maximize" => {
+            let next_max = !window.is_maximized();
+            window.set_maximized(next_max);
+            let _ = ctrl.proxy.send_event(UserEvent::EvalJs(format!(
+                "window.__stormWindowState && window.__stormWindowState({{\"maximized\":{next_max}}});"
+            )));
+        }
         "window_hide_to_tray" => {
             let hide = ctrl.lock_state().settings.close_to_tray;
             if hide {
@@ -3000,6 +3009,9 @@ fn main() {
                 "/i18n.js" => ("application/javascript; charset=utf-8", UI_I18N_JS.as_bytes().to_vec()),
                 "/app.js" => ("application/javascript; charset=utf-8", UI_APP_JS.as_bytes().to_vec()),
                 "/icon.png" => ("image/png", ICON_PNG_BYTES.to_vec()),
+                "/guide/qa.png" => ("image/png", GUIDE_QA_PNG.to_vec()),
+                "/guide/studio.png" => ("image/png", GUIDE_STUDIO_PNG.to_vec()),
+                "/guide/settings.png" => ("image/png", GUIDE_SETTINGS_PNG.to_vec()),
                 _ => ("text/html; charset=utf-8", html_for_proto.as_bytes().to_vec()),
             };
             Response::builder().status(200).header(CONTENT_TYPE, mime).body(body.into()).unwrap_or_else(|_| Response::new(Vec::new().into()))
@@ -3043,9 +3055,21 @@ fn main() {
                     let _ = webview.evaluate_script("window.__stormShowExitConfirm && window.__stormShowExitConfirm();");
                 }
             }
+            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
+                let is_max = window.is_maximized();
+                let _ = webview.evaluate_script(&format!(
+                    "window.__stormWindowState && window.__stormWindowState({{\"maximized\":{is_max}}});"
+                ));
+            }
             Event::UserEvent(ev) => match ev {
                 UserEvent::ShowMain => { window.set_visible(true); window.set_minimized(false); window.set_focus(); }
                 UserEvent::HideToTray => { window.set_visible(false); }
+                UserEvent::OpenAbout => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                    let _ = webview.evaluate_script("window.__stormOpenAbout && window.__stormOpenAbout();");
+                }
                 UserEvent::ExitApp => {
                     if let Some(ref flag) = ctrl.lock_state().cancel_flag { flag.store(true, Ordering::Relaxed); }
                     tray_handle.shutdown();
@@ -3087,9 +3111,10 @@ fn main() {
                         let _ = DwmSetWindowAttribute(win_hwnd as HWND, 20, &dark as *const i32 as *const _, std::mem::size_of::<i32>() as u32);
                     }
                 }
-                UserEvent::TaskbarTooltip(tip) => {
-                    taskbar_ctrl.set_thumbnail_tooltip(win_hwnd, &tip);
-                    tray_handle.update_tooltip(&tip);
+                UserEvent::TaskbarTooltip(_tip) => {
+                    // Law 33: always enforce clean APP_NAME (no version, no suffixes).
+                    taskbar_ctrl.set_thumbnail_tooltip(win_hwnd, APP_NAME);
+                    tray_handle.update_tooltip(APP_NAME);
                 }
                 UserEvent::CheckUpdates(manual) => {
                     let proxy_u = ctrl.proxy.clone();
