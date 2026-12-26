@@ -176,6 +176,30 @@ fn parse_release_json(json: &Value, source: &str) -> Option<UpdateInfo> {
         .map(|v| v.as_slice())
         .unwrap_or(&[]);
     let (asset_name, download_url, asset_size) = find_setup_asset(assets);
+    let mut expected_sha256 = rel
+        .get("sha256")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().trim_start_matches("sha256:").to_string())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or_default();
+    if expected_sha256.is_empty() && !asset_name.is_empty() {
+        for a in assets {
+            let nm = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if nm.eq_ignore_ascii_case(&asset_name) {
+                if let Some(dig) = a
+                    .get("sha256")
+                    .or_else(|| a.get("digest"))
+                    .and_then(|v| v.as_str())
+                {
+                    let hex = dig.trim().trim_start_matches("sha256:");
+                    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        expected_sha256 = hex.to_ascii_lowercase();
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     let (sgw_download_url, sgw_asset_name, sgw_asset_size, sgw_release_url) =
         if source == "stormgamesworld" {
@@ -221,6 +245,7 @@ fn parse_release_json(json: &Value, source: &str) -> Option<UpdateInfo> {
         github_asset_name,
         github_asset_size,
         github_release_url,
+        expected_sha256,
         error: String::new(),
     })
 }
@@ -240,6 +265,9 @@ fn populate_matching_mirrors(
             if chosen.published_at.is_empty() {
                 chosen.published_at = s.published_at;
             }
+            if chosen.expected_sha256.is_empty() && !s.expected_sha256.is_empty() {
+                chosen.expected_sha256 = s.expected_sha256;
+            }
         }
     }
     if let Some(g) = gh_opt {
@@ -250,6 +278,9 @@ fn populate_matching_mirrors(
             chosen.github_release_url = g.release_url;
             if chosen.published_at.is_empty() {
                 chosen.published_at = g.published_at;
+            }
+            if chosen.expected_sha256.is_empty() && !g.expected_sha256.is_empty() {
+                chosen.expected_sha256 = g.expected_sha256;
             }
         }
     }
@@ -532,6 +563,7 @@ pub fn check_for_updates_blocking() -> UpdateInfo {
                 github_asset_name: String::new(),
                 github_asset_size: 0,
                 github_release_url: String::new(),
+                expected_sha256: String::new(),
                 error: "ERR:update_error_default".to_string(),
             };
         }
@@ -589,7 +621,78 @@ pub fn verify_authenticode(path: &Path) -> bool {
             &mut trust_data as *mut _ as *mut _,
         );
     }
-    status == 0
+    if status != 0 {
+        return false;
+    }
+    verify_signer_is_storm_team(&wide)
+}
+
+#[cfg(target_os = "windows")]
+fn verify_signer_is_storm_team(wide_path: &[u16]) -> bool {
+    use windows_sys::Win32::Security::Cryptography::{
+        CertCloseStore, CertEnumCertificatesInStore, CertGetNameStringW, CryptMsgClose,
+        CryptQueryObject, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+        CERT_QUERY_FORMAT_FLAG_BINARY, CERT_QUERY_OBJECT_FILE,
+    };
+    let mut store: windows_sys::Win32::Security::Cryptography::HCERTSTORE = std::ptr::null_mut();
+    let mut msg: *mut std::ffi::c_void = std::ptr::null_mut();
+    let ok = unsafe {
+        CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            wide_path.as_ptr().cast(),
+            CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+            CERT_QUERY_FORMAT_FLAG_BINARY,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut store,
+            &mut msg,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 || store.is_null() {
+        if !msg.is_null() {
+            unsafe { CryptMsgClose(msg); }
+        }
+        return false;
+    }
+    let mut matched = false;
+    let mut cert = std::ptr::null();
+    loop {
+        cert = unsafe { CertEnumCertificatesInStore(store, cert) };
+        if cert.is_null() {
+            break;
+        }
+        let mut buf = [0u16; 256];
+        let n = unsafe {
+            CertGetNameStringW(
+                cert,
+                CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                0,
+                std::ptr::null(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            )
+        };
+        if n > 1 {
+            let name = String::from_utf16_lossy(&buf[..(n as usize - 1)]);
+            if name.trim().eq_ignore_ascii_case("STORM TEAM") {
+                matched = true;
+                break;
+            }
+        }
+    }
+    unsafe {
+        if !cert.is_null() {
+            windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert);
+        }
+        CertCloseStore(store, 0);
+        if !msg.is_null() {
+            CryptMsgClose(msg);
+        }
+    }
+    matched
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -635,10 +738,16 @@ where
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
         let actual_sha = format!("{:x}", hasher.finalize());
-        if let Some(expected_sha) = extract_expected_sha256(&info.notes, asset_name) {
-            if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
-                return Err("SHA-256 verification failed for downloaded installer".to_string());
-            }
+        let expected_sha = if !info.expected_sha256.trim().is_empty() {
+            Some(info.expected_sha256.trim().to_string())
+        } else {
+            extract_expected_sha256(&info.notes, asset_name)
+        };
+        let Some(expected_sha) = expected_sha else {
+            return Err("SHA-256 checksum missing in release metadata (fail-closed)".to_string());
+        };
+        if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
+            return Err("SHA-256 verification failed for downloaded installer".to_string());
         }
         let safe_name = crate::deconstructor::sanitize_archive_filename(asset_name);
         let dest = std::env::temp_dir().join(safe_name);

@@ -5,17 +5,44 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::models::{clean_windows_path, strip_unc_prefix};
-use crate::qa_runner::{kill_process_tree, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+use crate::qa_runner::{
+    assign_pid_to_kill_on_close_job, kill_process_tree, BELOW_NORMAL_PRIORITY_CLASS,
+    CREATE_NO_WINDOW,
+};
 
-pub fn detect_retroarch() -> Option<(PathBuf, PathBuf)> {
-    let candidates = [
+fn retroarch_candidate_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(home) = std::env::var("RETROARCH_HOME") {
+        if !home.trim().is_empty() {
+            dirs.push(PathBuf::from(home));
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&path_var) {
+            if d.join("retroarch.exe").is_file() {
+                dirs.push(d);
+            }
+        }
+    }
+    for env_k in ["LOCALAPPDATA", "APPDATA"] {
+        if let Ok(base) = std::env::var(env_k) {
+            dirs.push(PathBuf::from(&base).join("RetroArch"));
+            dirs.push(PathBuf::from(&base).join("STORM RETROARCH"));
+        }
+    }
+    for legacy in [
+        r"C:\RetroArch-Win64",
         r"N:\STORM RETROARCH",
         r"N:\RetroArch",
         r"F:\STORM RETROARCH",
-        r"C:\RetroArch-Win64",
-    ];
-    for base in candidates {
-        let dir = Path::new(base);
+    ] {
+        dirs.push(PathBuf::from(legacy));
+    }
+    dirs
+}
+
+pub fn detect_retroarch() -> Option<(PathBuf, PathBuf)> {
+    for dir in retroarch_candidate_dirs() {
         let exe = dir.join("retroarch.exe");
         let cores = dir.join("cores");
         if exe.is_file() && cores.is_dir() {
@@ -115,14 +142,7 @@ pub fn pick_core_for_platform(cores_dir: &Path, platform: &str) -> Option<PathBu
 
 /// Find the best RetroArch+core pair across all installed locations.
 pub fn find_retroarch_for_platform(platform: &str) -> Option<(PathBuf, PathBuf)> {
-    let candidates = [
-        r"N:\STORM RETROARCH",
-        r"N:\RetroArch",
-        r"F:\STORM RETROARCH",
-        r"C:\RetroArch-Win64",
-    ];
-    for base in candidates {
-        let dir = Path::new(base);
+    for dir in retroarch_candidate_dirs() {
         let exe = dir.join("retroarch.exe");
         let cores = dir.join("cores");
         if exe.is_file() && cores.is_dir() {
@@ -218,6 +238,7 @@ pub fn capture_standalone_rom_frames(
             break;
         };
         let pid = child.id();
+    assign_pid_to_kill_on_close_job(pid);
         let timeout = Duration::from_secs(16);
         loop {
             match child.try_wait() {

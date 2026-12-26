@@ -40,6 +40,8 @@ pub const DEFAULT_TRAY_TOOLTIP: &str = APP_NAME;
 const WM_TRAY_ICON: u32 = WM_APP + 52;
 const WM_UPDATE_TOOLTIP: u32 = WM_APP + 53;
 const WM_EXIT_TRAY_THREAD: u32 = WM_APP + 54;
+pub const WM_RESTORE_MAIN: u32 = WM_APP + 55;
+pub const TRAY_HOST_CLASS: &str = "STORM_TGA_TRAY_HOST_V1";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const CMD_OPEN: usize = 1001;
@@ -619,6 +621,11 @@ unsafe extern "system" fn tray_wnd_proc(
             Shell_NotifyIconW(NIM_MODIFY, &ctx.nid);
             0
         }
+        WM_RESTORE_MAIN => {
+            ShowWindow(ctx.menu_hwnd, SW_HIDE);
+            let _ = ctx.proxy.send_event(UserEvent::ShowMain);
+            0
+        }
         WM_EXIT_TRAY_THREAD => {
             Shell_NotifyIconW(NIM_DELETE, &ctx.nid);
             if !ctx.menu_hwnd.is_null() {
@@ -676,7 +683,7 @@ pub fn spawn_tray(
             let tray_hwnd = CreateWindowExW(
                 0,
                 tray_cls.as_ptr(),
-                to_wide(APP_NAME).as_ptr(),
+                to_wide("STORM_TGA_TRAY_HOST").as_ptr(),
                 0,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
@@ -690,7 +697,7 @@ pub fn spawn_tray(
             let menu_hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 menu_cls.as_ptr(),
-                to_wide(APP_NAME).as_ptr(),
+                to_wide("STORM_TGA_TRAY_MENU").as_ptr(),
                 WS_POPUP | WS_CLIPSIBLINGS,
                 0,
                 0,

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_RULES_VERSION: u32 = 3400;
+pub const CURRENT_RULES_VERSION: u32 = 3560;
+pub const CURRENT_BLOCKS_COUNT: u32 = 160;
+pub const CURRENT_LINTER_CHECKS: u32 = 234;
 pub const APP_NAME: &str = "STORM TRANSLATE GAMES AGENT";
 pub const SHORT_BRAND: &str = "STORM TG AGENT";
 
@@ -47,7 +49,13 @@ pub struct AppSettings {
     pub settings_modal_h: u32,
     #[serde(default)]
     pub skipped_update_version: String,
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub retroarch_path: String,
 }
+
+fn default_schema_version() -> u32 { 2 }
 
 fn default_modal_w() -> u32 { 920 }
 fn default_modal_h() -> u32 { 748 }
@@ -62,14 +70,14 @@ impl Default for AppSettings {
             language: "auto".to_string(),
             app_mode: "qa".to_string(),
             always_on_top: false,
-            target_level: "Q16".to_string(),
+            target_level: "Q18".to_string(),
             all_files: true,
             run_beyond_rules: true,
             run_spec_free_python_visual: true,
             silent_bg: true,
             tools_dir: detect_default_tools_dir(),
             translate_root: r"F:\TRANSLATE GAMES".to_string(),
-            python_exe: "python".to_string(),
+            python_exe: detect_default_python_exe(),
             agy_exe: detect_default_agy_exe(),
             translator_provider: "auto".to_string(),
             translator_model: String::new(),
@@ -87,6 +95,8 @@ impl Default for AppSettings {
             settings_modal_w: 920,
             settings_modal_h: 748,
             skipped_update_version: String::new(),
+            schema_version: default_schema_version(),
+            retroarch_path: String::new(),
         }
     }
 }
@@ -101,6 +111,34 @@ pub fn detect_default_tools_dir() -> String {
         return fallback.to_string();
     }
     primary.to_string()
+}
+
+pub fn detect_default_python_exe() -> String {
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let lower = dir.to_string_lossy().to_ascii_lowercase();
+            if lower.contains("windowsapps") {
+                continue;
+            }
+            let cand = dir.join("python.exe");
+            if cand.is_file() {
+                return cand.to_string_lossy().to_string();
+            }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        for ver in ["Python313", "Python312", "Python311", "Python310"] {
+            let cand = std::path::PathBuf::from(&local)
+                .join("Programs")
+                .join("Python")
+                .join(ver)
+                .join("python.exe");
+            if cand.is_file() {
+                return cand.to_string_lossy().to_string();
+            }
+        }
+    }
+    "python".to_string()
 }
 
 pub fn detect_default_agy_exe() -> String {
@@ -125,7 +163,7 @@ pub struct GateMeta {
 
 pub const ALL_GATES: &[GateMeta] = &[
     GateMeta { id: "G-RULES", name_ru: "Целостность правил", name_en: "Rules integrity", min_level: "Q1", tool: "storm_rules.py", primary_dim: "14_build_binary_hygiene" },
-    GateMeta { id: "G-TEXT", name_ru: "Линтер текста (222)", name_en: "Text linter (222)", min_level: "Q1", tool: "storm_lqa_linter.py", primary_dim: "01_text_grammar_style" },
+    GateMeta { id: "G-TEXT", name_ru: "Линтер текста (234)", name_en: "Text linter (234)", min_level: "Q1", tool: "storm_lqa_linter.py", primary_dim: "01_text_grammar_style" },
     GateMeta { id: "G-ZERO-OCCLUSION", name_ru: "Нулевое перекрытие RGBA", name_en: "Zero occlusion RGBA", min_level: "Q1", tool: "storm_zero_occlusion_linter.py", primary_dim: "33_zero_occlusion_rgba_and_vlm_guard" },
     GateMeta { id: "G-FIDELITY-LOCK", name_ru: "Fidelity Lock и style_dna", name_en: "Fidelity lock", min_level: "Q1", tool: "storm_fidelity_lock_linter.py", primary_dim: "34_visual_typographic_geometric_fidelity_lock" },
     GateMeta { id: "G-SELECTION-HIGHLIGHT", name_ru: "Полное выделение меню", name_en: "Full selection highlight", min_level: "Q1", tool: "storm_selection_and_total_parity_linter.py", primary_dim: "36_full_selection_highlight_and_q13_ultimate" },
@@ -136,6 +174,10 @@ pub const ALL_GATES: &[GateMeta] = &[
     GateMeta { id: "G-ANTI-CONFUSABLE", name_ru: "Различимость глифов", name_en: "Anti-confusable glyphs", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "41_anti_confusable_glyph_distinguishability" },
     GateMeta { id: "G-UI-LAYOUT-GEOMETRY", name_ru: "Единство шрифта и 0 коллизий", name_en: "UI layout geometry", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "42_menu_font_uniformity_widen_first_and_zero_collision" },
     GateMeta { id: "G-CONTEXT-GRAMMAR", name_ru: "Контекст UI, род и падежи", name_en: "Context and grammar", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "43_full_context_gender_grammar_and_q16_absolute" },
+    GateMeta { id: "G-STAT-BLOCK-UNIFORMITY", name_ru: "Единый шрифт блоков статов", name_en: "Stat-block uniformity", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "44_stat_block_font_uniformity" },
+    GateMeta { id: "G-LABEL-VALUE-LAYOUT", name_ru: "Разделение подпись-число", name_en: "Label-value layout", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "45_label_value_separation_and_right_align" },
+    GateMeta { id: "G-GLYPH-SIDEBEARING", name_ru: "Симметрия апрошей (LSB/RSB)", name_en: "Glyph sidebearing symmetry", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "46_glyph_sidebearing_optical_symmetry" },
+    GateMeta { id: "G-LITERARY-RPG-TERMS", name_ru: "Полные RPG-термины и падежи", name_en: "Literary RPG terms", min_level: "Q1", tool: "storm_q16_precision_linter.py", primary_dim: "47_literary_rpg_terms_and_q17_transcendent" },
     GateMeta { id: "G-FONT", name_ru: "Шрифты и глифы", name_en: "Fonts and glyphs", min_level: "Q2", tool: "storm_font_auditor.py", primary_dim: "04_fonts_glyphs" },
     GateMeta { id: "G-TEXTURE", name_ru: "OCR текстур и HUD", name_en: "Texture OCR and HUD", min_level: "Q2", tool: "storm_texture_ocr_scanner.py", primary_dim: "06_textures_ui_hud" },
     GateMeta { id: "G-LOGO", name_ru: "Логотипы и паритет", name_en: "Logos and parity", min_level: "Q2", tool: "storm_logo_registry.py", primary_dim: "07_logos_palettes_previews" },
@@ -171,6 +213,11 @@ pub const ALL_GATES: &[GateMeta] = &[
     GateMeta { id: "G-SOVEREIGN", name_ru: "Сертификат Q14 Sovereign", name_en: "Sovereign Q14", min_level: "Q14", tool: "storm_ultra_auditors.py", primary_dim: "40_cyrillic_metrics_and_extensions_lock" },
     GateMeta { id: "G-IMMORTAL", name_ru: "Сертификат Q15 Immortal", name_en: "Immortal Q15", min_level: "Q15", tool: "storm_ultra_auditors.py", primary_dim: "42_menu_font_uniformity_widen_first_and_zero_collision" },
     GateMeta { id: "G-ABSOLUTE", name_ru: "Сертификат Q16 Absolute", name_en: "Absolute Q16", min_level: "Q16", tool: "storm_ultra_auditors.py", primary_dim: "43_full_context_gender_grammar_and_q16_absolute" },
+    GateMeta { id: "G-TRANSCENDENT", name_ru: "Сертификат Q17 Transcendent", name_en: "Transcendent Q17", min_level: "Q17", tool: "storm_ultra_auditors.py", primary_dim: "47_literary_rpg_terms_and_q17_transcendent" },
+    GateMeta { id: "G-EVIDENCE-INTEGRITY", name_ru: "Крипто-целостность улик (K32)", name_en: "Evidence integrity", min_level: "Q18", tool: "storm_pinnacle_auditor.py", primary_dim: "48_evidence_cryptographic_integrity" },
+    GateMeta { id: "G-DYNAMIC-INTERPOLATION", name_ru: "Фаззинг интерполяции %s/%d (K33)", name_en: "Dynamic interpolation", min_level: "Q18", tool: "storm_pinnacle_auditor.py", primary_dim: "49_dynamic_interpolation_and_morphology" },
+    GateMeta { id: "G-REPRODUCIBLE-ENGINEERING", name_ru: "Воспроизводимая сборка (K34)", name_en: "Reproducible engineering", min_level: "Q18", tool: "storm_pinnacle_auditor.py", primary_dim: "50_pinnacle_engineering_and_council" },
+    GateMeta { id: "G-PINNACLE", name_ru: "Сертификат Q18 Pinnacle (K35)", name_en: "Pinnacle Q18", min_level: "Q18", tool: "storm_pinnacle_auditor.py", primary_dim: "50_pinnacle_engineering_and_council" },
 ];
 
 pub const ALL_DIMENSIONS: &[(&str, &str)] = &[
@@ -217,6 +264,13 @@ pub const ALL_DIMENSIONS: &[(&str, &str)] = &[
     ("41_anti_confusable_glyph_distinguishability", "Различимость сходных символов Э/З/3, Л/П/А, Д/А в обоих регистрах (Block 148, K23)"),
     ("42_menu_font_uniformity_widen_first_and_zero_collision", "Единый шрифт меню/вкладок, расширение окон, 0 обрезки и 0 столкновений с виджетами (Block 149, K24)"),
     ("43_full_context_gender_grammar_and_q16_absolute", "Контекст UI, род говорящего/адресата, 6 падежей, плюрализация, ты/вы и Q16 Absolute (Block 150, K25)"),
+    ("44_stat_block_font_uniformity", "Единообразие шрифта и масштаба внутри блоков характеристик (Block 151, K26)"),
+    ("45_label_value_separation_and_right_align", "Разделение подпись-число, выравнивание цифр по правому краю и клиренс шкал (Block 152, K27)"),
+    ("46_glyph_sidebearing_optical_symmetry", "Оптическая симметрия апрошей (LSB/RSB) в атласе и словах (Block 153, K28)"),
+    ("47_literary_rpg_terms_and_q17_transcendent", "Полные литературные RPG-термины, падежи количеств и Q17 Transcendent (Block 154, K29)"),
+    ("48_evidence_cryptographic_integrity", "Криптографическая целостность доказательств, SHA-связка и запрет обходов (Block 157, K32)"),
+    ("49_dynamic_interpolation_and_morphology", "Фаззинг интерполяции %s/%d, склоняемых слотов и CLDR-плюрализации (Block 158, K33)"),
+    ("50_pinnacle_engineering_and_council", "Воспроизводимая сборка, гигиена бинарников, Совет 12 ролей v2 и Q18 Pinnacle (Blocks 159-160, K34-K35)"),
 ];
 
 pub const ALL_LEVELS: &[(&str, &str)] = &[
@@ -237,6 +291,8 @@ pub const ALL_LEVELS: &[(&str, &str)] = &[
     ("Q14", "Q14 Sovereign"),
     ("Q15", "Q15 Immortal"),
     ("Q16", "Q16 Absolute"),
+    ("Q17", "Q17 Transcendent"),
+    ("Q18", "Q18 Pinnacle"),
 ];
 
 pub fn find_gate_meta(id: &str) -> Option<&'static GateMeta> {
@@ -1042,6 +1098,8 @@ pub struct UpdateInfo {
     pub github_asset_name: String,
     pub github_asset_size: u64,
     pub github_release_url: String,
+    #[serde(default)]
+    pub expected_sha256: String,
     pub error: String,
 }
 
@@ -1249,10 +1307,11 @@ mod tests {
 
     #[test]
     fn gate_and_dimension_registries_complete() {
-        assert_eq!(ALL_GATES.len(), 47);
-        assert_eq!(ALL_DIMENSIONS.len(), 43);
-        assert_eq!(ALL_LEVELS.len(), 17);
+        assert_eq!(ALL_GATES.len(), 56);
+        assert_eq!(ALL_DIMENSIONS.len(), 50);
+        assert_eq!(ALL_LEVELS.len(), 19);
         assert!(find_gate_meta("G-ABSOLUTE").is_some());
+        assert!(find_gate_meta("G-PINNACLE").is_some());
         assert!(find_gate_meta("g-rules").is_some());
         for g in ALL_GATES {
             assert!(
@@ -1272,5 +1331,26 @@ mod tests {
             "file:///F:/Test%20Game/shot%201.png"
         );
         assert_eq!(sanitize_no_emdash("a\u{2014}b\u{2013}c"), "a-b-c");
+    }
+}
+
+
+#[cfg(test)]
+mod q18_registry_tests {
+    use super::*;
+
+    #[test]
+    fn q18_pinnacle_registry_counts_are_exact() {
+        assert_eq!(CURRENT_RULES_VERSION, 3560);
+        assert_eq!(CURRENT_BLOCKS_COUNT, 160);
+        assert_eq!(CURRENT_LINTER_CHECKS, 234);
+        assert_eq!(ALL_GATES.len(), 56);
+        assert_eq!(ALL_DIMENSIONS.len(), 50);
+        assert_eq!(ALL_LEVELS.len(), 19);
+        assert!(find_gate_meta("G-PINNACLE").is_some());
+        assert!(find_gate_meta("G-EVIDENCE-INTEGRITY").is_some());
+        assert!(find_gate_meta("G-DYNAMIC-INTERPOLATION").is_some());
+        assert!(find_gate_meta("G-REPRODUCIBLE-ENGINEERING").is_some());
+        assert_eq!(AppSettings::default().target_level, "Q18");
     }
 }

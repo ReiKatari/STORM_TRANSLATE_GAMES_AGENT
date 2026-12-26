@@ -18,6 +18,8 @@ const MAX_TM_ENTRIES: usize = 25_000;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TranslationMemory {
     pub entries: Vec<TmEntry>,
+    #[serde(skip)]
+    exact_index: HashMap<String, usize>,
 }
 
 pub fn tm_path() -> PathBuf {
@@ -70,10 +72,19 @@ fn similarity_pct(a_norm: &str, b_norm: &str) -> u8 {
 }
 
 impl TranslationMemory {
+    fn rebuild_index(&mut self) {
+        self.exact_index.clear();
+        for (i, e) in self.entries.iter().enumerate() {
+            let k = normalize_tm_key(&e.source);
+            self.exact_index.entry(k).or_insert(i);
+        }
+    }
+
     pub fn load() -> Self {
         let p = tm_path();
         if let Ok(txt) = read_text_bom_safe(&p) {
-            if let Ok(tm) = serde_json::from_str::<TranslationMemory>(&txt) {
+            if let Ok(mut tm) = serde_json::from_str::<TranslationMemory>(&txt) {
+                tm.rebuild_index();
                 return tm;
             }
         }
@@ -134,6 +145,7 @@ impl TranslationMemory {
                 self.entries.truncate(MAX_TM_ENTRIES);
             }
         }
+        self.rebuild_index();
     }
 
     pub fn record_batch(
@@ -152,6 +164,13 @@ impl TranslationMemory {
         let key = normalize_tm_key(source);
         if key.is_empty() {
             return None;
+        }
+        if let Some(&idx) = self.exact_index.get(&key) {
+            if let Some(e) = self.entries.get(idx) {
+                if normalize_tm_key(&e.source) == key {
+                    return Some(e.target.clone());
+                }
+            }
         }
         self.entries
             .iter()
@@ -217,7 +236,10 @@ impl TranslationMemory {
     pub fn export_tmx(&self) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         out.push_str("<tmx version=\"1.4\">\n");
-        out.push_str("  <header creationtool=\"STORM TRANSLATE GAMES AGENT\" creationtoolversion=\"2.5.0\" datatype=\"plaintext\" segtype=\"sentence\" adminlang=\"en\" srclang=\"*all*\"/>\n");
+        out.push_str(&format!(
+            "  <header creationtool=\"STORM TRANSLATE GAMES AGENT\" creationtoolversion=\"{}\" datatype=\"plaintext\" segtype=\"sentence\" adminlang=\"en\" srclang=\"*all*\"/>\n",
+            env!("CARGO_PKG_VERSION")
+        ));
         out.push_str("  <body>\n");
         for e in &self.entries {
             let sl = if e.source_lang.is_empty() || e.source_lang == "auto" { "en" } else { &e.source_lang };
@@ -271,11 +293,46 @@ pub fn xml_escape(s: &str) -> String {
 }
 
 pub fn xml_unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(semi) = s[i..].find(';') {
+                let ent = &s[i + 1..i + semi];
+                let decoded = match ent {
+                    "amp" => Some("&".to_string()),
+                    "lt" => Some("<".to_string()),
+                    "gt" => Some(">".to_string()),
+                    "quot" => Some("\"".to_string()),
+                    "apos" => Some("'".to_string()),
+                    _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+                        u32::from_str_radix(&ent[2..], 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .map(|c| c.to_string())
+                    }
+                    _ if ent.starts_with('#') => {
+                        ent[1..]
+                            .parse::<u32>()
+                            .ok()
+                            .and_then(char::from_u32)
+                            .map(|c| c.to_string())
+                    }
+                    _ => None,
+                };
+                if let Some(rep) = decoded {
+                    out.push_str(&rep);
+                    i += semi + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 // =========================================================================
@@ -993,5 +1050,22 @@ mod tests {
         let p = pseudo_localize_string("HP: %d [WAIT] Start", None);
         assert!(p.contains("%d") && p.contains("[WAIT]") && p.starts_with("[!"));
         assert!(!p.contains('\u{2014}'));
+    }
+}
+
+
+#[cfg(test)]
+mod council_cat_tests {
+    use super::*;
+
+    #[test]
+    fn xml_unescape_is_single_pass_and_tm_index_works() {
+        // Must NOT double-unescape &amp;lt; into <
+        assert_eq!(xml_unescape("&amp;lt;tag&amp;gt;"), "&lt;tag&gt;");
+        assert_eq!(xml_unescape("A &amp; B &lt; C"), "A & B < C");
+
+        let mut tm = TranslationMemory::default();
+        tm.record("New Game", "Новая игра", "en", "ru", "Demo", "MENU");
+        assert_eq!(tm.exact_match("  new   game "), Some("Новая игра".to_string()));
     }
 }

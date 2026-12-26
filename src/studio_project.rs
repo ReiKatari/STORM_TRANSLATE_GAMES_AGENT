@@ -131,10 +131,42 @@ impl StudioRuntime {
         let project_id = project_id_for_path(source_path);
         let project_dir = project_storage_dir(&project_id);
         let pjson = project_dir.join("project.json");
-        let persisted = if let Ok(txt) = read_text_bom_safe(&pjson) {
-            serde_json::from_str::<PersistedProject>(&txt).unwrap_or_else(|_| {
-                Self::new_persisted(&project_id, source_path, custom_tbl_path.clone(), active_encoding.clone())
-            })
+        let pbak = project_dir.join("project.bak.json");
+        let mut recovery_note: Option<String> = None;
+        let persisted = if pjson.is_file() {
+            match read_text_bom_safe(&pjson)
+                .ok()
+                .and_then(|txt| serde_json::from_str::<PersistedProject>(&txt).ok())
+            {
+                Some(ok_proj) => ok_proj,
+                None => {
+                    let ts = Local::now().format("%Y%m%d_%H%M%S");
+                    let corrupt = project_dir.join(format!("project.corrupt.{ts}.json"));
+                    let _ = fs::rename(&pjson, &corrupt);
+                    if let Some(bak_proj) = read_text_bom_safe(&pbak)
+                        .ok()
+                        .and_then(|txt| serde_json::from_str::<PersistedProject>(&txt).ok())
+                    {
+                        recovery_note = Some(format!(
+                            "Восстановлено из project.bak.json (поврежденный файл сохранен в {})",
+                            corrupt.file_name().and_then(|n| n.to_str()).unwrap_or("project.corrupt.json")
+                        ));
+                        bak_proj
+                    } else {
+                        recovery_note = Some(format!(
+                            "Ошибка чтения project.json - копия сохранена в {}, создан чистый проект",
+                            corrupt.file_name().and_then(|n| n.to_str()).unwrap_or("project.corrupt.json")
+                        ));
+                        Self::new_persisted(&project_id, source_path, custom_tbl_path.clone(), active_encoding.clone())
+                    }
+                }
+            }
+        } else if let Some(bak_proj) = read_text_bom_safe(&pbak)
+            .ok()
+            .and_then(|txt| serde_json::from_str::<PersistedProject>(&txt).ok())
+        {
+            recovery_note = Some("Восстановлено из project.bak.json".to_string());
+            bak_proj
         } else {
             Self::new_persisted(&project_id, source_path, custom_tbl_path.clone(), active_encoding.clone())
         };
@@ -171,7 +203,7 @@ impl StudioRuntime {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             is_loading: false,
-            status_text: "Готово".to_string(),
+            status_text: recovery_note.unwrap_or_else(|| "Готово".to_string()),
             base_translations,
             base_cues,
             dossier: None,
@@ -280,8 +312,14 @@ impl StudioRuntime {
 
     pub fn save(&self) {
         let p = self.project_dir.join("project.json");
+        let bak = self.project_dir.join("project.bak.json");
+        if p.is_file() {
+            let _ = fs::copy(&p, &bak);
+        }
         if let Ok(json) = serde_json::to_string_pretty(&self.persisted) {
-            let _ = write_atomic_bytes(&p, json.as_bytes());
+            if let Err(e) = write_atomic_bytes(&p, json.as_bytes()) {
+                eprintln!("[StudioRuntime::save] write failed: {e}");
+            }
         }
     }
 
@@ -673,7 +711,9 @@ impl StudioRuntime {
                     None => { self.active_branch_mut().text_overrides.remove(id); }
                 }
                 if let Some(e) = self.texts.iter_mut().find(|x| &x.id == id) {
-                    e.translation = target.clone().unwrap_or_default();
+                    e.translation = target
+                        .clone()
+                        .unwrap_or_else(|| self.base_translations.get(id).cloned().unwrap_or_default());
                     validate_text_entry(e, tbl.as_ref());
                     cat_engine::validate_cat_rules(e, &self.glossary);
                 }
@@ -686,7 +726,9 @@ impl StudioRuntime {
                         None => { self.active_branch_mut().text_overrides.remove(id); }
                     }
                     if let Some(e) = self.texts.iter_mut().find(|x| &x.id == id) {
-                        e.translation = target.clone().unwrap_or_default();
+                        e.translation = target
+                            .clone()
+                            .unwrap_or_else(|| self.base_translations.get(id).cloned().unwrap_or_default());
                         validate_text_entry(e, tbl.as_ref());
                         cat_engine::validate_cat_rules(e, &self.glossary);
                     }
@@ -710,7 +752,9 @@ impl StudioRuntime {
                     None => { self.active_branch_mut().subtitle_overrides.remove(media_id); }
                 }
                 if let Some(m) = self.media.iter_mut().find(|x| &x.id == media_id) {
-                    m.cues = target.clone().unwrap_or_default();
+                    m.cues = target
+                        .clone()
+                        .unwrap_or_else(|| self.base_cues.get(media_id).cloned().unwrap_or_default());
                     m.is_modified = target.is_some();
                 }
             }
@@ -1053,8 +1097,8 @@ mod tests {
         assert_eq!(rt.undo_stack.len(), 1);
 
         assert!(rt.undo());
-        assert_eq!(rt.texts[0].translation, "");
-        assert_eq!(rt.texts[1].translation, "");
+        assert_eq!(rt.texts[0].translation, "Крыло");
+        assert_eq!(rt.texts[1].translation, "Крыло");
         assert_eq!(rt.texts[2].translation, "Крыло");
 
         assert!(rt.redo());

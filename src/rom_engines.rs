@@ -1006,6 +1006,85 @@ pub fn decompress_yaz0(data: &[u8], offset: usize, max_out: usize) -> Option<Vec
 // 4. NES / SNES / Genesis / GB / GBA / NDS / PCE / N64 Header & Mapper Decoders
 // =========================================================================
 
+/// Returns ROM header byte ranges that must never be overwritten by string patching.
+pub fn protected_header_ranges(ext: &str, len: usize) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    match ext.to_ascii_lowercase().as_str() {
+        "nes" | "unf" => {
+            if len >= 16 {
+                ranges.push((0, 16));
+            }
+        }
+        "gb" | "gbc" => {
+            if len >= 0x150 {
+                ranges.push((0x100, 0x150));
+            }
+        }
+        "gba" => {
+            if len >= 0xC0 {
+                ranges.push((0, 0xC0));
+            }
+        }
+        "gen" | "md" | "bin" | "smd" => {
+            let base = if ext.eq_ignore_ascii_case("smd") && len % 16384 == 512 { 512 } else { 0 };
+            if len >= base + 0x200 {
+                ranges.push((0, base + 0x200));
+            }
+        }
+        "sfc" | "smc" => {
+            let base = if len % 1024 == 512 { 512 } else { 0 };
+            if base > 0 {
+                ranges.push((0, base));
+            }
+            for hdr in [0x7FB0usize, 0xFFB0, 0x40FFB0] {
+                if len >= base + hdr + 0x50 {
+                    ranges.push((base + hdr, base + hdr + 0x50));
+                }
+            }
+        }
+        "n64" | "z64" | "v64" => {
+            if len >= 0x1000 {
+                ranges.push((0, 0x1000));
+            }
+        }
+        "nds" => {
+            if len >= 0x200 {
+                ranges.push((0, 0x200));
+            }
+        }
+        _ => {}
+    }
+    ranges
+}
+
+/// Re-interleave a flat Sega Mega Drive binary into Super Magic Drive (.smd) 16KB blocks with 512-byte header.
+pub fn interleave_smd(flat: &[u8], header_512: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(512 + flat.len());
+    if header_512.len() == 512 {
+        out.extend_from_slice(header_512);
+    } else {
+        out.resize(512, 0);
+        out[0] = (flat.len() / 16384) as u8;
+        out[1] = 0x03;
+        out[8] = 0xAA;
+        out[9] = 0xBB;
+        out[10] = 0x06;
+    }
+    for chunk in flat.chunks(16384) {
+        if chunk.len() < 16384 {
+            out.extend_from_slice(chunk);
+            continue;
+        }
+        let mut blk = [0u8; 16384];
+        for i in 0..8192 {
+            blk[i] = chunk[i * 2 + 1];
+            blk[8192 + i] = chunk[i * 2];
+        }
+        out.extend_from_slice(&blk);
+    }
+    out
+}
+
 pub fn nes_mapper_name(mapper: u16) -> &'static str {
     match mapper {
         0 => "NROM",

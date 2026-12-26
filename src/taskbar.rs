@@ -82,6 +82,32 @@ impl TaskbarController {
             let _ = set_tip(self.ptr as *mut c_void, hwnd as HWND, wide.as_ptr());
         }
     }
+
+    /// ITaskbarList3::SetProgressValue (vtable slot 9)
+    pub fn set_progress_value(&self, hwnd: isize, completed: u64, total: u64) {
+        if self.ptr.is_null() || hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let f_ptr = *(*self.ptr).vtbl.add(9);
+            let func: unsafe extern "system" fn(*mut c_void, HWND, u64, u64) -> HRESULT =
+                std::mem::transmute(f_ptr);
+            let _ = func(self.ptr as *mut c_void, hwnd as HWND, completed, total.max(1));
+        }
+    }
+
+    /// ITaskbarList3::SetProgressState (vtable slot 10): 0=NOPROGRESS, 1=INDETERMINATE, 2=NORMAL, 4=ERROR, 8=PAUSED
+    pub fn set_progress_state(&self, hwnd: isize, flags: u32) {
+        if self.ptr.is_null() || hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let f_ptr = *(*self.ptr).vtbl.add(10);
+            let func: unsafe extern "system" fn(*mut c_void, HWND, u32) -> HRESULT =
+                std::mem::transmute(f_ptr);
+            let _ = func(self.ptr as *mut c_void, hwnd as HWND, flags);
+        }
+    }
 }
 
 impl Drop for TaskbarController {

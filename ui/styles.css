@@ -301,7 +301,7 @@ body.theme-storm .storm-dd-menu { background: #141f3a; }
 .hero-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; margin-top: 4px; }
 .level-pills { display: flex; gap: 4px; padding: 3px; background: rgba(0,0,0,.22); border-radius: 9px; border: 1px solid var(--border); }
 .lvl-pill { height: 26px; padding: 0 9px; border-radius: 6px; border: none; background: transparent; color: var(--muted); font-family: inherit; font-size: 11px; font-weight: 800; cursor: pointer; }
-.lvl-pill.active { background: var(--accent); color: #fff; box-shadow: 0 2px 10px rgba(var(--accent-rgb),.45); }
+.lvl-pill.active { background: var(--accent); color: var(--accent-fg); box-shadow: 0 2px 10px rgba(var(--accent-rgb),.45); }
 .toggle-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font-size: 11.5px; font-weight: 600; cursor: pointer; color: var(--text); }
 
 /* Cards & KPIs */
@@ -507,7 +507,7 @@ input[type="checkbox"]:checked {
 }
 .mode-btn:hover { color: var(--text); }
 .mode-btn.active {
-  background: var(--accent); color: #fff;
+  background: var(--accent); color: var(--accent-fg);
   box-shadow: 0 3px 12px rgba(var(--accent-rgb),.45);
 }
 
@@ -586,7 +586,7 @@ input[type="checkbox"]:checked {
   color: var(--text); font-family: inherit; font-size: 10px; font-weight: 700;
   cursor: pointer; transition: .12s;
 }
-.st-tr-btn:hover { background: var(--accent); color: #fff; }
+.st-tr-btn:hover { background: var(--accent); color: var(--accent-fg); }
 .tr-progress-box {
   background: var(--surface-2); border: 1px solid var(--border-strong);
   border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
@@ -1133,7 +1133,8 @@ body.theme-day .storm-ico { filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.14)
   border-color: rgba(248,113,113,.55); color: #ffffff;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.28), inset 0 -3px 0 rgba(0,0,0,.28), 0 8px 18px -4px rgba(239,68,68,.42);
 }
-.btn-primary, .btn-emerald, .btn-cyan, .btn-danger { color: #ffffff; }
+.btn-primary { color: var(--accent-fg); }
+.btn-emerald, .btn-cyan, .btn-danger { color: #ffffff; }
 .btn-primary svg, .btn-emerald svg, .btn-danger svg { color: inherit; }
 .modal-actions-center { justify-content: center; }
 .modal-card.modal-sm { width: min(440px, 92vw); padding: 0; overflow: hidden; gap: 0; }
@@ -1379,4 +1380,26 @@ html.is-android .m-resize { display: none !important; }
   .about-sys-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .statusbar { grid-template-columns: 1fr auto; gap: 6px; padding: 0 8px; }
   .sb-center { display: none; }
+}
+
+/* === Council v2.7.0 Polish === */
+:is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+body.theme-storm .app-shell,
+body.theme-storm .studio-bar {
+  animation: stormAuroraBorder 8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  body.theme-storm .app-shell,
+  body.theme-storm .studio-bar,
+  .pulse-dot.running,
+  .spinning {
+    animation: none !important;
+  }
+}
+.modal-card, .settings-modal-card, .update-modal-card {
+  max-width: calc(96vw / var(--ui-scale, 1));
+  max-height: calc(94vh / var(--ui-scale, 1));
 }

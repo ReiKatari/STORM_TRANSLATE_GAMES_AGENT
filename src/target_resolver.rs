@@ -259,7 +259,9 @@ pub fn find_primary_build(game_dir: &Path) -> Option<PathBuf> {
                 if lower.contains("1g+1m") || lower.contains("rus") || lower.contains("localized") {
                     return Some(p);
                 }
-                if !lower.contains("orig") && !has_ext(&p, &["zip", "dosz", "7z", "rar"]) {
+                if !lower.contains("orig")
+                    && !has_ext(&p, &["zip", "dosz", "7z", "rar", "dll", "dat", "txt", "log", "json", "ini", "cfg"])
+                {
                     found.push(p);
                 }
             }
@@ -269,21 +271,32 @@ pub fn find_primary_build(game_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn sha256_file_if_reasonable(path: &Path) -> Option<String> {
+    use std::io::Read;
     let meta = fs::metadata(path).ok()?;
-    if meta.len() > 256 * 1024 * 1024 {
-        // For huge disc images, hash first 4 MB + size marker for instant UI response
-        use std::io::Read;
-        let mut f = fs::File::open(path).ok()?;
-        let mut buf = vec![0u8; 4 * 1024 * 1024];
-        let n = f.read(&mut buf).ok()?;
-        let mut hasher = Sha256::new();
-        hasher.update(&buf[..n]);
+    let mut f = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    if meta.len() > 512 * 1024 * 1024 {
+        // For multi-gigabyte disc images, hash first 4 MB + size marker
+        let mut hashed = 0usize;
+        while hashed < 4 * 1024 * 1024 {
+            let n = f.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            hashed += n;
+        }
         hasher.update(meta.len().to_le_bytes());
         return Some(format!("{:x}", hasher.finalize()));
     }
-    let bytes = fs::read(path).ok()?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     Some(format!("{:x}", hasher.finalize()))
 }
 
@@ -440,6 +453,42 @@ pub fn resolve_dropped_paths(paths: &[PathBuf]) -> Result<ResolvedTarget, String
 
     let first = &paths[0];
 
+    // Multi-file / mixed batch drop MUST be handled before single-file branch
+    if paths.len() > 1 && paths.iter().any(|p| p.is_file() && !is_image_file(p)) {
+        let batch_targets: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| p.is_dir() || (p.is_file() && !is_image_file(p)))
+            .cloned()
+            .collect();
+        if batch_targets.len() > 1 {
+            if let Some(chosen) = batch_targets.first() {
+                let is_f = chosen.is_file();
+                let build_path = if is_f { Some(chosen.clone()) } else { find_primary_build(chosen) };
+                let game_dir = if is_f { chosen.parent().unwrap_or(Path::new(".")).to_path_buf() } else { chosen.clone() };
+                let build_sha256 = build_path.as_deref().and_then(sha256_file_if_reasonable);
+                let batch_queue: Vec<BatchEntry> = batch_targets
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, p)| empty_batch_entry(p, if idx == 0 { "running" } else { "pending" }))
+                    .collect();
+                return Ok(ResolvedTarget {
+                    dropped_input,
+                    platform: detect_platform(&game_dir, build_path.as_deref()),
+                    game_title: clean_title_from_path(chosen),
+                    has_qa: !is_f && game_dir.join("qa").is_dir(),
+                    has_glossary: !is_f && (game_dir.join("GLOSSARY.json").is_file() || game_dir.join("GLOSSARY.md").is_file()),
+                    is_standalone_file: is_f,
+                    is_screenshot_only: false,
+                    explicit_screenshots: Vec::new(),
+                    batch_queue,
+                    game_dir,
+                    build_path,
+                    build_sha256,
+                });
+            }
+        }
+    }
+
     // Case 2: Standalone file (ROM/CHD/ISO/EXE/archive)
     if first.is_file() {
         let parent_proj = find_parent_project(first);
@@ -477,39 +526,6 @@ pub fn resolve_dropped_paths(paths: &[PathBuf]) -> Result<ResolvedTarget, String
             build_path: Some(first.clone()),
             build_sha256,
         });
-    }
-
-    if paths.len() > 1 && paths.iter().any(|p| p.is_file() && !is_image_file(p)) {
-        let batch_targets: Vec<PathBuf> = paths
-            .iter()
-            .filter(|p| p.is_dir() || (p.is_file() && !is_image_file(p)))
-            .cloned()
-            .collect();
-        if let Some(chosen) = batch_targets.first() {
-            let is_f = chosen.is_file();
-            let build_path = if is_f { Some(chosen.clone()) } else { find_primary_build(chosen) };
-            let game_dir = if is_f { chosen.parent().unwrap_or(Path::new(".")).to_path_buf() } else { chosen.clone() };
-            let build_sha256 = build_path.as_deref().and_then(sha256_file_if_reasonable);
-            let batch_queue: Vec<BatchEntry> = batch_targets
-                .iter()
-                .enumerate()
-                .map(|(idx, p)| empty_batch_entry(p, if idx == 0 { "running" } else { "pending" }))
-                .collect();
-            return Ok(ResolvedTarget {
-                dropped_input,
-                platform: detect_platform(&game_dir, build_path.as_deref()),
-                game_title: clean_title_from_path(chosen),
-                has_qa: !is_f && game_dir.join("qa").is_dir(),
-                has_glossary: !is_f && (game_dir.join("GLOSSARY.json").is_file() || game_dir.join("GLOSSARY.md").is_file()),
-                is_standalone_file: is_f,
-                is_screenshot_only: false,
-                explicit_screenshots: Vec::new(),
-                batch_queue,
-                game_dir,
-                build_path,
-                build_sha256,
-            });
-        }
     }
 
     // Case 1 & Case 3: Directory dropped
@@ -1249,5 +1265,25 @@ mod tests {
         assert_eq!(by_name.get("menu.png").and_then(|x| x.as_ref()), Some(&ref_menu));
 
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+
+#[cfg(test)]
+mod council_resolver_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_dropped_paths_keeps_all_files_on_multi_drop() {
+        let tmp = std::env::temp_dir().join(format!("stga_drop_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let f1 = tmp.join("game_a.nes");
+        let f2 = tmp.join("game_b.nes");
+        let hdr: [u8; 16] = [b'N', b'E', b'S', 0x1A, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let _ = std::fs::write(&f1, &hdr);
+        let _ = std::fs::write(&f2, &hdr);
+        let resolved = resolve_dropped_paths(&[f1, f2]).expect("multi drop");
+        assert_eq!(resolved.batch_queue.len(), 2);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

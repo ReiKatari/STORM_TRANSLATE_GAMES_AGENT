@@ -1296,7 +1296,7 @@ namespace StormTranslateGamesAgent.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM TRANSLATE GAMES AGENT";
-        private const string AppVersion = "2.6.2";
+        private const string AppVersion = "2.7.0";
         private const string LegacyUninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT";
         private const string AppFolderName = "STORM TRANSLATE GAMES AGENT";
         private const string ExeName = "STORM TRANSLATE GAMES AGENT.exe";
@@ -2854,11 +2854,35 @@ namespace StormTranslateGamesAgent.Installer
             }
             catch { }
 
+            string? safeCleanupDir = null;
             if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
             {
-                string full = Path.GetFullPath(installDir);
-                // Safe self-cleanup using ArgumentList (zero shell command injection)
-                string psScript = $"Start-Sleep -Milliseconds 900; Remove-Item -LiteralPath '{full.Replace("'", "''")}' -Recurse -Force -ErrorAction SilentlyContinue";
+                string full = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                bool hasAppMarker = File.Exists(Path.Combine(full, ExeName));
+                bool isUnsafeRoot =
+                    string.IsNullOrWhiteSpace(full)
+                    || string.Equals(full, Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(full, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(full, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(full, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(full, Environment.GetFolderPath(Environment.SpecialFolder.System).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                    || full.EndsWith("\\Downloads", StringComparison.OrdinalIgnoreCase);
+                if (hasAppMarker && !isUnsafeRoot)
+                {
+                    safeCleanupDir = full;
+                }
+            }
+
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+            if (!silent)
+            {
+                MessageBox.Show(lp.UninstDone, lp.UninstTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+
+            if (safeCleanupDir != null)
+            {
+                // Safe deferred self-cleanup after dialog closes (zero shell injection)
+                string psScript = $"Start-Sleep -Milliseconds 900; Remove-Item -LiteralPath '{safeCleanupDir.Replace("'", "''")}' -Recurse -Force -ErrorAction SilentlyContinue";
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
@@ -2873,12 +2897,31 @@ namespace StormTranslateGamesAgent.Installer
                 psi.ArgumentList.Add(psScript);
                 try { Process.Start(psi); } catch { }
             }
+        }
 
-            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
-            if (!silent)
+        internal static bool IsWebView2RuntimeInstalled()
+        {
+            const string clientGuid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+            string[] paths = new[]
             {
-                MessageBox.Show(lp.UninstDone, lp.UninstTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                $@"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{clientGuid}",
+                $@"SOFTWARE\Microsoft\EdgeUpdate\Clients\{clientGuid}",
+            };
+            foreach (var root in new[] { Registry.LocalMachine, Registry.CurrentUser })
+            {
+                foreach (var p in paths)
+                {
+                    try
+                    {
+                        using var k = root.OpenSubKey(p);
+                        var pv = k?.GetValue("pv") as string;
+                        if (!string.IsNullOrWhiteSpace(pv) && pv != "0.0.0.0")
+                            return true;
+                    }
+                    catch { }
+                }
             }
+            return false;
         }
 
         private static void RunNetsh(params string[] args)
@@ -2977,17 +3020,39 @@ namespace StormTranslateGamesAgent.Installer
                     silent = true;
             }
 
+            foreach (var a in args)
+            {
+                if (a.Equals("--verify", StringComparison.OrdinalIgnoreCase) || a.Equals("--dry-run", StringComparison.OrdinalIgnoreCase))
+                {
+                    var asm = System.Reflection.Assembly.GetExecutingAssembly();
+                    var resNames = asm.GetManifestResourceNames();
+                    bool hasPayload = Array.Exists(resNames, n => n.EndsWith("Payload.zip", StringComparison.OrdinalIgnoreCase));
+                    bool hasCert = Array.Exists(resNames, n => n.EndsWith("STORM_SERTIFICATE.cer", StringComparison.OrdinalIgnoreCase));
+                    bool hasWebView2 = InstallerForm.IsWebView2RuntimeInstalled();
+                    Console.WriteLine($"VERIFY payload={hasPayload} cert={hasCert} webview2={hasWebView2}");
+                    Environment.Exit(hasPayload ? 0 : 2);
+                    return;
+                }
+            }
+
             if (uninstall)
             {
                 string dir = "";
                 try
                 {
                     using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM TRANSLATE GAMES AGENT")
-                                ?? Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT");
+                                ?? Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT")
+                                ?? Registry.LocalMachine.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM TRANSLATE GAMES AGENT")
+                                ?? Registry.LocalMachine.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT");
                     dir = k?.GetValue("InstallLocation") as string ?? "";
                 }
                 catch { }
-                if (string.IsNullOrWhiteSpace(dir)) dir = AppDomain.CurrentDomain.BaseDirectory;
+                if (string.IsNullOrWhiteSpace(dir))
+                {
+                    string candidate = AppDomain.CurrentDomain.BaseDirectory;
+                    if (File.Exists(Path.Combine(candidate, "STORM TRANSLATE GAMES AGENT.exe")))
+                        dir = candidate;
+                }
                 InstallerForm.PerformUninstall(dir, silent);
                 return;
             }

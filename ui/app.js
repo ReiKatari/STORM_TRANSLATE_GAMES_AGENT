@@ -8,7 +8,7 @@
     "#8B5CF6", "#06B6D4", "#3B82F6", "#6366F1", "#14B8A6", "#10B981",
     "#84CC16", "#F59E0B", "#F97316", "#EF4444", "#F43F5E", "#EC4899", "#E2E8F0",
   ];
-  const QUICK_LEVELS = ["Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15", "Q16"];
+  const QUICK_LEVELS = ["Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15", "Q16", "Q17", "Q18"];
   const FONTS = [
     ["Century Gothic", "Century Gothic", '"Century Gothic", "Trebuchet MS", sans-serif'],
     ["Inter", "Inter Variable", '"Inter", "Segoe UI", system-ui, sans-serif'],
@@ -281,10 +281,28 @@
     );
   }
 
-  function hexToRgb(hex) {
+  function hexToRgbTuple(hex) {
     const c = (hex || "#8B5CF6").replace("#", "");
-    if (c.length !== 6) return "139, 92, 246";
-    return `${parseInt(c.slice(0, 2), 16)}, ${parseInt(c.slice(2, 4), 16)}, ${parseInt(c.slice(4, 6), 16)}`;
+    if (c.length !== 6) return [139, 92, 246];
+    const r = parseInt(c.slice(0, 2), 16);
+    const g = parseInt(c.slice(2, 4), 16);
+    const b = parseInt(c.slice(4, 6), 16);
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return [139, 92, 246];
+    return [r, g, b];
+  }
+
+  function hexToRgb(hex) {
+    const [r, g, b] = hexToRgbTuple(hex);
+    return `${r}, ${g}, ${b}`;
+  }
+
+  function accentFgFor(hex) {
+    const [r, g, b] = hexToRgbTuple(hex).map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum > 0.42 ? "#0f172a" : "#ffffff";
   }
 
   function detectOsLangFromState() {
@@ -339,7 +357,7 @@
     const accent = settings.accent || "#8B5CF6";
     document.documentElement.style.setProperty("--accent", accent);
     document.documentElement.style.setProperty("--accent-rgb", hexToRgb(accent));
-    document.documentElement.style.setProperty("--accent-fg", accent.toUpperCase() === "#E2E8F0" ? "#0f172a" : "#ffffff");
+    document.documentElement.style.setProperty("--accent-fg", accentFgFor(accent));
     document.documentElement.style.setProperty("--font-family", fontStackFor(settings.font || "Century Gothic"));
     const scale = settings.scale === "auto" ? 1 : Number(settings.scale || 100) / 100;
     document.documentElement.style.setProperty("--ui-scale", String(scale));
@@ -378,10 +396,26 @@
     if (mobileDrawerOpen) setMobileDrawer(false);
     if (tab === "guide") {
       renderGuideView();
-    } else if (tab === "studioTexts") {
-      requestAnimationFrame(autoSizeAllStudioTextareas);
-    } else if (tab === "studioRe" && appState && appState.studio_project && appState.studio_project.re_report) {
-      requestReHex(reHexOffset);
+    } else if (appState) {
+      const sess = appState.active_session;
+      const sp = appState.studio_project;
+      if (sess) {
+        if (tab === "overview") renderOverviewSummary(sess);
+        else if (tab === "screenshots") renderScreenshots(sess);
+        else if (tab === "issues") renderIssues(sess);
+        else if (tab === "gates") renderGates(sess);
+        else if (tab === "console") renderConsole(sess);
+      }
+      if (sp) {
+        if (tab === "studioTexts") { renderStudioTexts(sp); requestAnimationFrame(autoSizeAllStudioTextareas); }
+        else if (tab === "studioTextures") renderStudioTextures(sp);
+        else if (tab === "studioMedia") renderStudioMedia(sp);
+        else if (tab === "studioRe") { renderStudioRe(sp); if (sp.re_report) requestReHex(reHexOffset); }
+        else if (tab === "studioProtections") renderStudioProtections(sp);
+        else if (tab === "studioBugs") renderStudioBugs(sp);
+        else if (tab === "studioBranches") renderStudioBranches(sp);
+      }
+      if (tab === "library") renderLibrary();
     }
   }
 
@@ -398,7 +432,7 @@
     }
   }
 
-  function openModal(id) { const el = document.getElementById(id); if (el) el.classList.remove("hidden"); }
+  function openModal(id) { const el = document.getElementById(id); if (el) { el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.classList.remove("hidden"); } }
   function closeModal(id) { const el = document.getElementById(id); if (el) el.classList.add("hidden"); }
   function showToast(kind, text) {
     const stack = document.getElementById("toastStack");
@@ -436,7 +470,7 @@
     pv.style.setProperty("--prev-muted", pal[3]);
     pv.style.setProperty("--prev-accent", ac);
     pv.style.setProperty("--prev-accent-rgb", hexToRgb(ac));
-    pv.style.setProperty("--prev-accent-fg", ac.toUpperCase() === "#E2E8F0" ? "#0f172a" : "#ffffff");
+    pv.style.setProperty("--prev-accent-fg", accentFgFor(ac));
     pv.style.setProperty("--prev-font", fontStackFor(fn));
     if (fs) fs.textContent = fn;
     if (badge) badge.textContent = `${themeMeta ? themeMeta[1] : th.toUpperCase()} - ${ac.toUpperCase()} - ${fn}`;
@@ -449,14 +483,14 @@
     const rs = appState.rules_stats || {};
     const modeLbl = appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst");
     card.innerHTML = `
-      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_target"))}</span><span class="sidebar-status-val tabular">${esc(s.target_level || "Q16")}</span></div>
-      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_std"))}</span><span class="sidebar-status-val tabular">${esc(rs.rules_count || 3400)} / ${esc(rs.gates_count || 47)}G</span></div>
+      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_target"))}</span><span class="sidebar-status-val tabular">${esc(s.target_level || "Q18")}</span></div>
+      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_std"))}</span><span class="sidebar-status-val tabular">${esc(rs.rules_count || 3560)} / ${esc(rs.gates_count || 56)}G</span></div>
       <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_mode"))}</span><span class="sidebar-status-val">${esc(modeLbl)}</span></div>`;
   }
 
   function renderAboutTab() {
     if (!appState) return;
-    const ver = appState.version || "2.6.2";
+    const ver = appState.version || "2.7.0";
     const av = document.getElementById("aboutVersion");
     if (av) av.textContent = ver;
     const modeLabel = appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst");
@@ -469,7 +503,7 @@
         <div class="about-sys-tile"><span>${esc(tr("sys_engine"))}</span><strong>Rust + WebView2</strong></div>
         <div class="about-sys-tile"><span>${esc(tr("sys_mode"))}</span><strong>${esc(modeLabel)}</strong></div>
         <div class="about-sys-tile"><span>${esc(tr("sys_sec"))}</span><strong>DPAPI + Authenticode</strong></div>
-        <div class="about-sys-tile"><span>${esc(tr("sys_rules"))}</span><strong class="tabular">${esc(rs.rules_count || 3400)} / ${esc(rs.gates_count || 47)}G / Q16</strong></div>`;
+        <div class="about-sys-tile"><span>${esc(tr("sys_rules"))}</span><strong class="tabular">${esc(rs.rules_count || 3560)} / ${esc(rs.gates_count || 56)}G / Q18</strong></div>`;
     }
   }
 
@@ -506,7 +540,7 @@
       });
     }
     populateLanguageSelect();
-    [["setLang", s.language || "auto"], ["setScale", s.scale], ["setTargetLevel", s.target_level || "Q16"],
+    [["setLang", s.language || "auto"], ["setScale", s.scale], ["setTargetLevel", s.target_level || "Q18"],
      ["setToolsDir", s.tools_dir], ["setTranslateRoot", s.translate_root], ["setPythonExe", s.python_exe], ["setAgyExe", s.agy_exe],
      ["setTrProvider", s.translator_provider || "auto"], ["setTrModel", s.translator_model || ""],
      ["setTrApiKey", s.translator_api_key || ""], ["setTrEndpoint", s.translator_endpoint || ""],
@@ -543,7 +577,7 @@
 
   function renderLevelPills() {
     const wrap = document.getElementById("targetLevelPills");
-    const cur = (appState && appState.settings && appState.settings.target_level) || "Q16";
+    const cur = (appState && appState.settings && appState.settings.target_level) || "Q18";
     wrap.innerHTML = QUICK_LEVELS.map((lvl) =>
       `<button class="lvl-pill ${lvl === cur ? "active" : ""}" data-lvl="${lvl}" type="button">${lvl}</button>`
     ).join("");
@@ -568,7 +602,7 @@
     const rs = appState.rules_stats || {};
     renderSidebarStatusCard();
     const sbSum = document.getElementById("sbSummary");
-    if (sbSum) sbSum.textContent = `Q16 / ${rs.gates_count || 47}G / ${rs.rules_count || 3400}`;
+    if (sbSum) sbSum.textContent = `${(appState.settings && appState.settings.target_level) || "Q18"} / ${rs.gates_count || 56}G / ${rs.rules_count || 3560}`;
     document.getElementById("badgeLib").textContent = String((appState.library || []).length);
     const bls = document.getElementById("badgeLibStudio");
     if (bls) bls.textContent = String((appState.library || []).length);
@@ -613,11 +647,11 @@
       document.getElementById("badgeShots").textContent = String((sess.screenshots || []).length);
       document.getElementById("badgeIssues").textContent = String((sess.issues || []).length);
       document.getElementById("badgeLevel").textContent = sess.achieved_level || "Q0";
-      renderOverviewSummary(sess);
-      renderScreenshots(sess);
-      renderIssues(sess);
-      renderGates(sess);
-      renderConsole(sess);
+      if (activeTab === "overview") renderOverviewSummary(sess);
+      else if (activeTab === "screenshots") renderScreenshots(sess);
+      else if (activeTab === "issues") renderIssues(sess);
+      else if (activeTab === "gates") renderGates(sess);
+      else if (activeTab === "console") renderConsole(sess);
       if (lbShotId && !document.getElementById("lightboxModal").classList.contains("hidden")) {
         renderLightboxContent(sess);
       }
@@ -669,13 +703,13 @@
       document.getElementById("badgeStRegion").textContent = String(sp.stats.region_count);
       document.getElementById("badgeStBugs").textContent = String(sp.stats.bugs_count);
       document.getElementById("badgeStBranches").textContent = String((sp.branches || []).length);
-      renderStudioTexts(sp);
-      renderStudioTextures(sp);
-      renderStudioMedia(sp);
-      renderStudioRe(sp);
-      renderStudioProtections(sp);
-      renderStudioBugs(sp);
-      renderStudioBranches(sp);
+      if (activeTab === "studioTexts") renderStudioTexts(sp);
+      else if (activeTab === "studioTextures") renderStudioTextures(sp);
+      else if (activeTab === "studioMedia") renderStudioMedia(sp);
+      else if (activeTab === "studioRe") renderStudioRe(sp);
+      else if (activeTab === "studioProtections") renderStudioProtections(sp);
+      else if (activeTab === "studioBugs") renderStudioBugs(sp);
+      else if (activeTab === "studioBranches") renderStudioBranches(sp);
       syncAllStormSelects();
     } else {
       sbar.classList.add("hidden");
@@ -1107,7 +1141,16 @@
     `;
     const inp = el.querySelector("[data-batch-filter]");
     if (inp) {
-      inp.oninput = (e) => { batchFilterText = e.target.value; renderBatchDossierCard(items, el); };
+      inp.oninput = (e) => {
+        const pos = e.target.selectionStart;
+        batchFilterText = e.target.value;
+        renderBatchDossierCard(items, el);
+        const nextInp = el.querySelector("[data-batch-filter]");
+        if (nextInp) {
+          nextInp.focus();
+          if (typeof pos === "number") nextInp.setSelectionRange(pos, pos);
+        }
+      };
     }
     const bMd = el.querySelector("[data-batch-md]");
     if (bMd) bMd.onclick = () => sendIpc("copy_batch_dossier_markdown");
@@ -1576,7 +1619,7 @@
     if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
     const s0 = idx(sy, sx);
     const tr = d[s0], tg = d[s0 + 1], tb = d[s0 + 2], ta = d[s0 + 3];
-    const [nr, ng, nb] = hexToRgb(hexColor) || [255, 255, 255];
+    const [nr, ng, nb] = hexToRgbTuple(hexColor);
     if (tr === nr && tg === ng && tb === nb && ta === 255) return;
     const stack = [[sx, sy]];
     const visited = new Uint8Array(w * h);
@@ -1860,7 +1903,17 @@
       };
     });
     const vfs = document.getElementById("reVfSearch");
-    if (vfs) vfs.oninput = (e) => { reVfSearch = e.target.value; renderStudioRe(sp); };
+    if (vfs) vfs.oninput = (e) => {
+      const pos = e.target.selectionStart;
+      const vid = e.target.id;
+      reVfSearch = e.target.value;
+      renderStudioRe(sp);
+      const nextVfs = vid ? document.getElementById(vid) : null;
+      if (nextVfs) {
+        nextVfs.focus();
+        if (typeof pos === "number") nextVfs.setSelectionRange(pos, pos);
+      }
+    };
     document.getElementById("btnReHexGo").onclick = () => {
       const raw = document.getElementById("reHexOffInp").value.trim();
       const off = raw.startsWith("0x") || raw.startsWith("0X") ? parseInt(raw, 16) : parseInt(raw, 10);
@@ -2134,10 +2187,8 @@
           <div class="guide-shot-wrap">
             <img src="${ch.img}" alt="${esc(tr(ch.titleKey))}" draggable="false"/>
             ${ch.pins.map((p, i) => {
-              const bx = isRtl ? 100 - p.bx - p.bw : p.bx;
-              const px = isRtl ? 100 - p.x : p.x;
-              return `<div class="guide-box ${i === guidePinIdx ? "active" : ""}" style="left:${bx}%;top:${p.by}%;width:${p.bw}%;height:${p.bh}%"></div>
-                <button class="guide-pin ${i === guidePinIdx ? "active" : ""}" data-gpin="${i}" type="button" style="left:${px}%;top:${p.y}%" aria-label="${esc(tr(p.tKey))}">${p.n}</button>`;
+              return `<div class="guide-box ${i === guidePinIdx ? "active" : ""}" style="left:${p.bx}%;top:${p.by}%;width:${p.bw}%;height:${p.bh}%"></div>
+                <button class="guide-pin ${i === guidePinIdx ? "active" : ""}" data-gpin="${i}" type="button" style="left:${p.x}%;top:${p.y}%" aria-label="${esc(tr(p.tKey))}">${p.n}</button>`;
             }).join("")}
           </div>
           <div class="guide-kb-strip">
@@ -2145,6 +2196,8 @@
             <span><kbd>F1</kbd> ${esc(tr("guide_kb_f1"))}</span>
             <span><kbd>&larr;/&rarr;</kbd> ${esc(tr("guide_kb_arrows"))}</span>
             <span><kbd>Esc</kbd> ${esc(tr("guide_kb_esc"))}</span>
+            <span><kbd>Ctrl+Z/Y</kbd> Undo/Redo</span>
+            <span><kbd>Ctrl+H</kbd> Replace</span>
           </div>
         </div>
         <div class="guide-steps">
@@ -2940,11 +2993,22 @@
       });
     });
 
-    // F1 opens guide, arrows navigate guide
+    // F1 opens guide, arrows navigate guide only when no modal/input is focused
     document.addEventListener("keydown", (e) => {
+      const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
+      const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (document.activeElement && document.activeElement.isContentEditable);
+      const anyModalOpen = !!document.querySelector(".modal-backdrop:not(.hidden)");
       if (e.key === "F1") { e.preventDefault(); switchTab("guide"); }
-      else if (activeTab === "guide" && e.key === "ArrowRight") { const ch = GUIDE_CHAPTERS[guideChapterIdx]; guidePinIdx = (guidePinIdx + 1) % ch.pins.length; renderGuideView(); }
-      else if (activeTab === "guide" && e.key === "ArrowLeft") { const ch = GUIDE_CHAPTERS[guideChapterIdx]; guidePinIdx = (guidePinIdx - 1 + ch.pins.length) % ch.pins.length; renderGuideView(); }
+      else if (activeTab === "guide" && !inInput && !anyModalOpen && e.key === "ArrowRight") {
+        const ch = GUIDE_CHAPTERS[guideChapterIdx];
+        guidePinIdx = (guidePinIdx + 1) % ch.pins.length;
+        renderGuideView();
+      }
+      else if (activeTab === "guide" && !inInput && !anyModalOpen && e.key === "ArrowLeft") {
+        const ch = GUIDE_CHAPTERS[guideChapterIdx];
+        guidePinIdx = (guidePinIdx - 1 + ch.pins.length) % ch.pins.length;
+        renderGuideView();
+      }
     });
 
     syncAllStormSelects();

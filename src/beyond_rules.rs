@@ -267,11 +267,24 @@ pub fn analyze_orig_diff(
     ru: &RgbaImage,
 ) -> Vec<AuditIssue> {
     let mut out = Vec::new();
-    if orig.dimensions() != ru.dimensions() {
+    let (ow, oh) = orig.dimensions();
+    let (w, h) = ru.dimensions();
+    if (ow, oh) != (w, h) {
+        out.push(make_cv_issue(
+            shot_id,
+            &ru_path.to_string_lossy(),
+            filename,
+            "CV-RESOLUTION-MISMATCH-1G",
+            IssueSeverity::Warning,
+            88,
+            "Несовпадение разрешения 1G и локализованного кадра",
+            format!("Кадр {filename} имеет размер {w}x{h}, тогда как эталон 1G - {ow}x{oh}."),
+            "Снимайте эталон 1G и локализованную сборку в одном масштабе и разрешении для точного diff (#2202).",
+            Some(BBoxPx { x: 0, y: 0, w, h }),
+        ));
         return out;
     }
-    let (w, h) = orig.dimensions();
-    let total = (w as usize) * (h as usize);
+    let total = (w as usize).saturating_mul(h as usize).max(1);
     let mut diff_px = 0usize;
     for y in 0..h {
         for x in 0..w {
@@ -279,14 +292,16 @@ pub fn analyze_orig_diff(
             let b = ru.get_pixel(x, y);
             let d = (a[0] as i32 - b[0] as i32).abs()
                 + (a[1] as i32 - b[1] as i32).abs()
-                + (a[2] as i32 - b[2] as i32).abs();
+                + (a[2] as i32 - b[2] as i32).abs()
+                + (a[3] as i32 - b[3] as i32).abs();
             if d > 18 {
                 diff_px += 1;
             }
         }
     }
     let lower = filename.to_ascii_lowercase();
-    if diff_px == 0
+    let diff_pct = (diff_px as f64 * 100.0) / (total as f64);
+    if diff_pct < 0.05
         && (lower.contains("title")
             || lower.contains("menu")
             || lower.contains("option")
@@ -300,8 +315,8 @@ pub fn analyze_orig_diff(
             "CV-UNLOCALIZED-IDENTICAL-SCREEN",
             IssueSeverity::Error,
             96,
-            "Экран попиксельно совпадает с 1G оригиналом",
-            format!("Кадр {filename} не отличается от эталона 1G (0 / {total} измененных пикселей). Вероятно, экран не переведен."),
+            "Экран практически совпадает с 1G оригиналом",
+            format!("Кадр {filename} почти не отличается от эталона 1G ({diff_px} / {total} пикселей, {diff_pct:.3}%). Вероятно, экран не переведен."),
             "Выполните локализацию текста/логотипа на этом экране и обновите захват (#2201, #2202).",
             Some(BBoxPx { x: 0, y: 0, w, h }),
         ));
@@ -312,6 +327,21 @@ pub fn analyze_orig_diff(
 pub fn scan_text_files_beyond_rules(game_dir: &Path, max_files: usize) -> Vec<AuditIssue> {
     let mut files = Vec::new();
     collect_text_files(game_dir, 0, max_files, &mut files);
+    // Prioritize localization assets over docs/code before hitting the 180-issue cap
+    files.sort_by_key(|p| {
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let prio: u8 = match ext.as_str() {
+            "po" | "pot" | "xlf" | "xliff" | "tmx" | "tbx" | "tbl" | "srt" | "ass" | "ssa" | "vtt" => 0,
+            "json" | "csv" | "tsv" | "txt" | "xml" | "ini" | "cfg" | "yaml" | "yml" => 1,
+            "md" | "py" => 3,
+            _ => 2,
+        };
+        (prio, p.to_string_lossy().to_ascii_lowercase())
+    });
     let mut out = Vec::new();
     for p in files {
         let Ok(meta) = fs::metadata(&p) else { continue };
@@ -319,12 +349,18 @@ pub fn scan_text_files_beyond_rules(game_dir: &Path, max_files: usize) -> Vec<Au
             continue;
         }
         let Ok(bytes) = fs::read(&p) else { continue };
-        let content = String::from_utf8_lossy(&bytes);
+        let content = if std::str::from_utf8(&bytes).is_ok()
+            || bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+            || bytes.starts_with(&[0xFF, 0xFE])
+        {
+            String::from_utf8_lossy(&bytes).into_owned()
+        } else {
+            crate::re_workbench::decode_dos_cyr_auto(&bytes).1
+        };
         let rel = p
             .strip_prefix(game_dir)
             .map(|r| r.to_string_lossy().to_string())
             .unwrap_or_else(|_| p.to_string_lossy().to_string());
-        // Skip QA reports / glossary keys for some heuristics
         let lower_rel = rel.to_ascii_lowercase();
         let is_doc_or_code = lower_rel.ends_with(".md") || lower_rel.ends_with(".py");
         let hits = scan_text_content_beyond_rules(&rel, &content, is_doc_or_code);
@@ -414,10 +450,22 @@ pub fn scan_text_content_beyond_rules(
     let mut double_words: Vec<(usize, String)> = Vec::new();
     let mut v_versions: Vec<(usize, String)> = Vec::new();
 
-    let re_mixed = Regex::new(r"[А-Яа-яЁё]+[A-Za-z]+[А-Яа-яЁёA-Za-z]*|[A-Za-z]+[А-Яа-яЁё]+[А-Яа-яЁёA-Za-z]*").ok();
-    let re_en_ui = Regex::new(r"\b(PRESS START|GAME OVER|NEW GAME|LOAD GAME|CONTINUE|SOUND TEST|STAGE CLEAR|TIME OVER|INVENTORY|OPTIONS|SETTINGS)\b").ok();
-    let re_abbrev = Regex::new(r#"(?:^|[\s«»"'(])(ЗАЩ\.|СОПР\.|АТК\.|ХАР\.|ИНВ\.|НАСТР\.|Автосохранен|Удалить данны|СТОЙКОСТ)(?:$|[\s«»"'),!?:;])"#).ok();
-    let re_vver = Regex::new(r"\b[vV]\d+\.\d+\.\d+\b").ok();
+    static RE_MIXED: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    static RE_EN_UI: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    static RE_ABBREV: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    static RE_VVER: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    let re_mixed = RE_MIXED.get_or_init(|| {
+        Regex::new(r"[А-Яа-яЁё]+[A-Za-z]+[А-Яа-яЁёA-Za-z]*|[A-Za-z]+[А-Яа-яЁё]+[А-Яа-яЁёA-Za-z]*").ok()
+    });
+    let re_en_ui = RE_EN_UI.get_or_init(|| {
+        Regex::new(r"\b(PRESS START|GAME OVER|NEW GAME|LOAD GAME|CONTINUE|SOUND TEST|STAGE CLEAR|TIME OVER|INVENTORY|OPTIONS|SETTINGS)\b").ok()
+    });
+    let re_abbrev = RE_ABBREV.get_or_init(|| {
+        Regex::new(r#"(?:^|[\s«»"'(])(ЗАЩ\.|СОПР\.|АТК\.|ХАР\.|ИНВ\.|НАСТР\.|Автосохранен|Удалить данны|СТОЙКОСТ)(?:$|[\s«»"'),!?:;])"#).ok()
+    });
+    let re_vver = RE_VVER.get_or_init(|| {
+        Regex::new(r"\b[vV]\d+\.\d+\.\d+\b").ok()
+    });
 
     for (idx, line) in content.lines().enumerate() {
         let ln = idx + 1;

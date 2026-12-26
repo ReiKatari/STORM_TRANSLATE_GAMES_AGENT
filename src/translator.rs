@@ -56,15 +56,50 @@ pub fn resolve_engine(settings: &AppSettings) -> ResolvedEngine {
     let cfg_model = settings.translator_model.trim().to_string();
     let cfg_ep = settings.translator_endpoint.trim().to_string();
 
-    let gemini_key = if prov == "gemini" && !cfg_key.is_empty() { cfg_key.clone() } else { env_key(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]) };
-    let claude_key = if prov == "claude" && !cfg_key.is_empty() { cfg_key.clone() } else { env_key(&["ANTHROPIC_API_KEY"]) };
-    let openai_key = if prov == "openai" && !cfg_key.is_empty() { cfg_key.clone() } else { env_key(&["OPENAI_API_KEY"]) };
-    let deepseek_key = if prov == "deepseek" && !cfg_key.is_empty() { cfg_key.clone() } else { env_key(&["DEEPSEEK_API_KEY"]) };
-    let openrouter_key = if prov == "openrouter" && !cfg_key.is_empty() { cfg_key.clone() } else { env_key(&["OPENROUTER_API_KEY"]) };
-    let deepl_key = if prov == "deepl" && !cfg_key.is_empty() { cfg_key.clone() } else { env_key(&["DEEPL_API_KEY"]) };
+    let is_auto = prov.is_empty() || prov == "auto";
+    let inferred_from_key: Option<&str> = if is_auto && !cfg_key.is_empty() && !cfg_key.starts_with("dpapi:") {
+        let ep_low = cfg_ep.to_ascii_lowercase();
+        let mod_low = cfg_model.to_ascii_lowercase();
+        if cfg_key.starts_with("AIza") || mod_low.contains("gemini") || ep_low.contains("googleapis") {
+            Some("gemini")
+        } else if cfg_key.starts_with("sk-ant-") || mod_low.contains("claude") || ep_low.contains("anthropic") {
+            Some("claude")
+        } else if cfg_key.starts_with("sk-or-") || ep_low.contains("openrouter") {
+            Some("openrouter")
+        } else if cfg_key.ends_with(":fx") || ep_low.contains("deepl") {
+            Some("deepl")
+        } else if ep_low.contains("deepseek") || mod_low.contains("deepseek") {
+            Some("deepseek")
+        } else if cfg_key.starts_with("sk-") || ep_low.contains("openai") || mod_low.contains("gpt") {
+            Some("openai")
+        } else if !cfg_ep.is_empty() {
+            Some("local_llm")
+        } else {
+            Some("gemini")
+        }
+    } else {
+        None
+    };
 
-    let chosen = if prov.is_empty() || prov == "auto" {
-        if !gemini_key.is_empty() { "gemini" }
+    let key_for = |name: &str, envs: &[&str]| -> String {
+        if !cfg_key.is_empty() && !cfg_key.starts_with("dpapi:") && (prov == name || inferred_from_key == Some(name)) {
+            cfg_key.clone()
+        } else {
+            env_key(envs)
+        }
+    };
+
+    let gemini_key = key_for("gemini", &["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+    let claude_key = key_for("claude", &["ANTHROPIC_API_KEY"]);
+    let openai_key = key_for("openai", &["OPENAI_API_KEY"]);
+    let deepseek_key = key_for("deepseek", &["DEEPSEEK_API_KEY"]);
+    let openrouter_key = key_for("openrouter", &["OPENROUTER_API_KEY"]);
+    let deepl_key = key_for("deepl", &["DEEPL_API_KEY"]);
+
+    let chosen = if is_auto {
+        if let Some(k_prov) = inferred_from_key {
+            k_prov
+        } else if !gemini_key.is_empty() { "gemini" }
         else if !claude_key.is_empty() { "claude" }
         else if !openai_key.is_empty() { "openai" }
         else if !deepseek_key.is_empty() { "deepseek" }
@@ -557,6 +592,37 @@ fn winhttp_request(_m: &str, _u: &str, _h: &[(&str, &str)], _b: Option<&[u8]>) -
     Err("WinHTTP is Windows-only".to_string())
 }
 
+fn winhttp_request_with_retry(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    cancel: &AtomicBool,
+) -> Result<(u16, String), String> {
+    let mut last_err = String::new();
+    for attempt in 0..3u64 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Перевод отменен пользователем".to_string());
+        }
+        match winhttp_request(method, url, headers, body) {
+            Ok((st, _resp)) if matches!(st, 429 | 502 | 503 | 504) && attempt < 2 => {
+                let wait_ms = 600u64 * (1u64 << attempt);
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                last_err = format!("HTTP {st}");
+                continue;
+            }
+            Ok(ok) => return Ok(ok),
+            Err(e) if attempt < 2 => {
+                last_err = e;
+                std::thread::sleep(std::time::Duration::from_millis(400 * (attempt + 1)));
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(format!("Повторные попытки HTTP исчерпаны: {last_err}"))
+}
+
 fn translate_chunk_with_engine(
     engine: &ResolvedEngine,
     items: &[TranslateRequestItem],
@@ -565,6 +631,7 @@ fn translate_chunk_with_engine(
     glossary: &[&(String, String)],
     respect_bytes: bool,
     custom_prompt: &str,
+    cancel: &AtomicBool,
 ) -> Result<Vec<(String, String)>, String> {
     match engine.provider.as_str() {
         "gemini" => {
@@ -583,11 +650,12 @@ fn translate_chunk_with_engine(
                 "generationConfig": { "temperature": 0.2, "responseMimeType": "application/json" }
             })
             .to_string();
-            let (st, resp) = winhttp_request(
+            let (st, resp) = winhttp_request_with_retry(
                 "POST",
                 &url,
                 &[("Content-Type", "application/json"), ("x-goog-api-key", &engine.api_key)],
                 Some(body.as_bytes()),
+                cancel,
             )?;
             if st >= 400 {
                 return Err(format!("Gemini HTTP {st}: {}", resp.chars().take(240).collect::<String>()));
@@ -597,7 +665,11 @@ fn translate_chunk_with_engine(
                 .pointer("/candidates/0/content/parts/0/text")
                 .and_then(|x| x.as_str())
                 .ok_or_else(|| "Gemini empty response".to_string())?;
-            Ok(parse_llm_json_response(txt))
+            let parsed = parse_llm_json_response(txt);
+            if parsed.is_empty() && !items.is_empty() {
+                return Err("Gemini returned unparseable or empty JSON batch".to_string());
+            }
+            Ok(parsed)
         }
         "claude" => {
             if engine.api_key.is_empty() {
@@ -613,7 +685,7 @@ fn translate_chunk_with_engine(
                 "messages": [{ "role": "user", "content": user }]
             })
             .to_string();
-            let (st, resp) = winhttp_request(
+            let (st, resp) = winhttp_request_with_retry(
                 "POST",
                 &url,
                 &[
@@ -622,6 +694,7 @@ fn translate_chunk_with_engine(
                     ("anthropic-version", "2023-06-01"),
                 ],
                 Some(body.as_bytes()),
+                cancel,
             )?;
             if st >= 400 {
                 return Err(format!("Claude HTTP {st}: {}", resp.chars().take(240).collect::<String>()));
@@ -631,7 +704,11 @@ fn translate_chunk_with_engine(
                 .pointer("/content/0/text")
                 .and_then(|x| x.as_str())
                 .ok_or_else(|| "Claude empty response".to_string())?;
-            Ok(parse_llm_json_response(txt))
+            let parsed = parse_llm_json_response(txt);
+            if parsed.is_empty() && !items.is_empty() {
+                return Err("Claude returned unparseable or empty JSON batch".to_string());
+            }
+            Ok(parsed)
         }
         "openai" | "deepseek" | "openrouter" | "local_llm" => {
             if engine.provider != "local_llm" && engine.api_key.is_empty() {
@@ -655,7 +732,7 @@ fn translate_chunk_with_engine(
             if !engine.api_key.is_empty() {
                 hdrs.push(("Authorization", auth_hdr.as_str()));
             }
-            let (st, resp) = winhttp_request("POST", &engine.endpoint, &hdrs, Some(body.as_bytes()))?;
+            let (st, resp) = winhttp_request_with_retry("POST", &engine.endpoint, &hdrs, Some(body.as_bytes()), cancel)?;
             if st >= 400 {
                 return Err(format!("{} HTTP {st}: {}", engine.label, resp.chars().take(240).collect::<String>()));
             }
@@ -664,7 +741,11 @@ fn translate_chunk_with_engine(
                 .pointer("/choices/0/message/content")
                 .and_then(|x| x.as_str())
                 .ok_or_else(|| format!("{} empty response", engine.label))?;
-            Ok(parse_llm_json_response(txt))
+            let parsed = parse_llm_json_response(txt);
+            if parsed.is_empty() && !items.is_empty() {
+                return Err(format!("{} returned unparseable or empty JSON batch", engine.label));
+            }
+            Ok(parsed)
         }
         "deepl" => {
             if engine.api_key.is_empty() {
@@ -687,11 +768,12 @@ fn translate_chunk_with_engine(
             }
             let auth = format!("DeepL-Auth-Key {}", engine.api_key);
             let body = payload.to_string();
-            let (st, resp) = winhttp_request(
+            let (st, resp) = winhttp_request_with_retry(
                 "POST",
                 &engine.endpoint,
                 &[("Content-Type", "application/json"), ("Authorization", &auth)],
                 Some(body.as_bytes()),
+                cancel,
             )?;
             if st >= 400 {
                 return Err(format!("DeepL HTTP {st}: {}", resp.chars().take(240).collect::<String>()));
@@ -711,6 +793,9 @@ fn translate_chunk_with_engine(
             let mut out = Vec::with_capacity(items.len());
             let sl = if src_lang.is_empty() { "auto" } else { src_lang };
             for it in items {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 let (masked, toks) = mask_placeholders(&it.original);
                 let url = format!(
                     "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t&q={}",
@@ -718,7 +803,7 @@ fn translate_chunk_with_engine(
                     percent_encode(tgt_lang),
                     percent_encode(&masked)
                 );
-                let (st, resp) = winhttp_request("GET", &url, &[], None)?;
+                let (st, resp) = winhttp_request_with_retry("GET", &url, &[], None, cancel)?;
                 if st >= 400 {
                     return Err(format!("Google NMT HTTP {st}"));
                 }
@@ -830,6 +915,7 @@ where
             &gloss_refs,
             settings.translator_respect_bytes,
             &settings.translator_custom_prompt,
+            cancel,
         ) {
             Ok(pairs) => {
                 for (id, raw_tr) in pairs {
@@ -907,6 +993,7 @@ pub fn test_translator_connection(settings: &AppSettings) -> Result<String, Stri
         max_bytes: Some(48),
     };
     let t0 = Instant::now();
+    let no_cancel = AtomicBool::new(false);
     let res = translate_chunk_with_engine(
         &eng,
         &[item],
@@ -915,6 +1002,7 @@ pub fn test_translator_connection(settings: &AppSettings) -> Result<String, Stri
         &[],
         true,
         &settings.translator_custom_prompt,
+        &no_cancel,
     )?;
     let ms = t0.elapsed().as_millis();
     let sample = res
@@ -1004,5 +1092,31 @@ mod tests {
         let hits = filter_glossary_for_batch(&gloss, &items);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].1, "Боевой нож");
+    }
+}
+
+
+#[cfg(test)]
+mod council_translator_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_engine_honors_settings_api_key_in_auto_mode() {
+        let mut s = AppSettings::default();
+        s.translator_provider = "auto".to_string();
+        s.translator_api_key = "AIzaSyTestKey12345".to_string();
+        let eng = resolve_engine(&s);
+        assert_eq!(eng.provider, "gemini");
+        assert_eq!(eng.api_key, "AIzaSyTestKey12345");
+        assert!(!eng.is_fallback_free);
+
+        s.translator_api_key = "sk-ant-api03-test".to_string();
+        let eng2 = resolve_engine(&s);
+        assert_eq!(eng2.provider, "claude");
+        assert_eq!(eng2.api_key, "sk-ant-api03-test");
+
+        s.translator_api_key = "12345678-aaaa-bbbb:fx".to_string();
+        let eng3 = resolve_engine(&s);
+        assert_eq!(eng3.provider, "deepl");
     }
 }

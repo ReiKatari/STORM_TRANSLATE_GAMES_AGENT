@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-Native-8b5cf6?style=for-the-badge&logo=rust&logoColor=white" alt="Rust"/>
   <img src="https://img.shields.io/badge/WebView2-Edge-06b6d4?style=for-the-badge" alt="WebView2"/>
   <img src="https://img.shields.io/badge/Tokio-Async-3b82f6?style=for-the-badge" alt="Tokio"/>
-  <img src="https://img.shields.io/badge/STORM-Q16_Absolute-10b981?style=for-the-badge" alt="Q16 Absolute"/>
+  <img src="https://img.shields.io/badge/STORM-Q18_Pinnacle-10b981?style=for-the-badge" alt="Q18 Pinnacle"/>
   <img src="https://img.shields.io/badge/Windows-DPAPI-f59e0b?style=for-the-badge" alt="Windows DPAPI"/>
   <img src="https://img.shields.io/badge/CAT-TMX_TBX_XLIFF-38bdf8?style=for-the-badge" alt="CAT Workbench"/>
   <img src="https://img.shields.io/badge/Languages-16-ec4899?style=for-the-badge" alt="16 Languages"/>
@@ -16,7 +16,7 @@
 
 ## Описание
 
-**STORM TRANSLATE GAMES AGENT** - универсальное настольное приложение на Rust для Windows в единой дизайн-системе **STORM AURORA FLUID**. Программа объединяет два рабочих пространства: **Аудит QA** (полная проверка локализаций по стандарту **STORM Q16 Absolute**: 3 400 правил, 150 блоков, 47 гейтов, 43 измерения качества и 222 проверки линтера плюс анализ за пределами правил) и **Разбор игры** (извлечение и редактирование текста, текстур, субтитров, CAT-центр, инструменты реверс-инжиниринга, снятие региональных ограничений, патчи багов оригинала `1G` и безопасная сборка пропатченных копий).
+**STORM TRANSLATE GAMES AGENT** - универсальное настольное приложение на Rust для Windows в единой дизайн-системе **STORM AURORA FLUID**. Программа объединяет два рабочих пространства: **Аудит QA** (полная проверка локализаций по стандарту **STORM Q18 Pinnacle**: 3 560 правил, 160 блоков, 56 гейтов, 43 измерения качества и 234 проверки линтера плюс анализ за пределами правил) и **Разбор игры** (извлечение и редактирование текста, текстур, субтитров, CAT-центр, инструменты реверс-инжиниринга, снятие региональных ограничений, патчи багов оригинала `1G` и безопасная сборка пропатченных копий).
 
 <details>
 <summary><strong>Скриншоты интерфейса</strong></summary>
@@ -47,7 +47,7 @@ STORM TRANSLATE GAMES AGENT является полностью оригинал
 
 ## Ключевые возможности
 
-- **Полный аудит качества `Q16 Absolute`**: автоматическая проверка перетаскиваемой игры (папка проекта, ROM/ISO/CHD/EXE/архив, пачка игр или скриншоты) по **3 400 правилам**, **150 блокам**, **47 гейтам** (`G-RULES` - `G-ABSOLUTE`), **43-мерной шкале качества** (`Q0` - `Q16 Absolute`) и **222 проверкам линтера**.
+- **Полный аудит качества `Q18 Pinnacle`**: автоматическая проверка перетаскиваемой игры (папка проекта, ROM/ISO/CHD/EXE/архив, пачка игр или скриншоты) по **3 560 правилам**, **150 блокам**, **47 гейтам** (`G-RULES` - `G-ABSOLUTE`), **43-мерной шкале качества** (`Q0` - `Q18 Pinnacle`) и **222 проверкам линтера**.
 - **Анализ за пределами правил**: нативный CV-движок поиска заплат, дыр, утечек хромакея `#FF00FF`, обрезки текста, низкого контраста, мусора VRAM и сравнения `1G` против локализации, а также глубокий текстовый и бинарный линтер.
 - **Профессиональный CAT-центр и симулятор VWF**: память переводов (`TM`) с fuzzy-поиском и `.TMX 1.4`, глоссарий (`.TBX`/`.CSV`/`.JSON`), экспорт/импорт `JSON`, `CSV`, `Gettext .PO`, `XLIFF 1.2`, `TMX 1.4`, `Atlas .TXT`, псевдолокализация и симулятор диалогового окна VWF для популярных платформ.
 - **Разбор игры, текстуры и гибридный переводчик**: безопасный парсинг `Ren'Py .rpa`, `Blue Byte XLD`, `Westwood PAK/MIX`, `SSI DAX/GFFI`, `Infocom Z-Machine`, `AGOS GAMEPC`, `Bethesda BSA`, `Konami VRC7`, `PS1 TIM/ISO`, `MSBT`, `BMG`, `Godot`, `Unreal Locres`, `GameMaker`, `Unity`, пиксельный редактор текстур (`1x`-`12x`, `Undo`/`Redo`, слой `1G`) и переводчик (TM -> глоссарий -> Gemini, Claude, OpenAI, DeepSeek, OpenRouter, DeepL, Ollama/LM Studio, Google NMT).
@@ -70,7 +70,8 @@ STORM TRANSLATE GAMES AGENT является полностью оригинал
 ## Благодарности
 
 - **Технологии и библиотеки**: Rust, `tao`, `wry`, `tokio`, `serde`, `chrono`, `sha2`, `base64`, `image`, `zip`, `flate2`, `crc32fast`, `regex`, `encoding_rs`, `rfd`, `windows-sys`, .NET Windows Forms и WebView2.
-- **Стандарты качества и криптографии**: стандарт локализаций STORM (`Q16 Absolute`), Windows DPAPI, WinHTTP и Authenticode (`WinVerifyTrust`).
+- **Правовая информация и приватность**: [LICENSE](LICENSE), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (включая SIL OFL 1.1 и MPL-2.0) и [PRIVACY_POLICY.md](PRIVACY_POLICY.md).
+- **Стандарты качества и криптографии**: стандарт локализаций STORM (`Q18 Pinnacle`), Windows DPAPI, WinHTTP и Authenticode (`WinVerifyTrust`).
 - **Дизайн-система и экосистема**: единая система оформления **STORM AURORA FLUID** от **STORM TEAM**.
 
 ## Локализация и описание на 16 языках
@@ -80,9 +81,9 @@ STORM TRANSLATE GAMES AGENT является полностью оригинал
 
 <div>
 
-**Universelles Rust-Studio für Q16-Absolute-Lokalisierungs-QA, Spiel-Zerlegung, CAT-Übersetzung und Reverse Engineering**
+**Universelles Rust-Studio für Q18-Pinnacle-Lokalisierungs-QA, Spiel-Zerlegung, CAT-Übersetzung und Reverse Engineering**
 
-- Vollständiges QA-Audit nach STORM Q16 Absolute (3 400 Regeln, 150 Blöcke, 47 Gates, 43D-Bewertung, 222 Prüfungen)
+- Vollständiges QA-Audit nach STORM Q18 Pinnacle (3 560 Regeln, 160 Blöcke, 56 Gates, 50D-Bewertung, 234 Prüfungen)
 - Sichere reine Rust-Implementierung für Ren'Py `.rpa` ohne `pickle.loads`, Windows-DPAPI-Schlüsselschutz und strenge Dateinamensbereinigung
 - CAT-Zentrum (TMX/TBX/PO/XLIFF), VWF-Dialogsimulator, Pixel-Textureditor (`1x`-`12x`), Disassembler, IPS/BPS/UPS-Patches und Hex/Archive Diff
 - 9 Themen, 13 Akzente, 11 Offline-Schriftarten (`Century Gothic` Standard), 16 Sprachen (inkl. RTL), System-Tray und stille Auto-Updates
@@ -98,9 +99,9 @@ Starten Sie `Setup.exe` für die Installation in `C:\Program Files\STORM TRANSLA
 
 <div>
 
-**All-in-one Rust desktop suite for Q16 Absolute localization QA, game deconstruction, CAT translation, and reverse engineering**
+**All-in-one Rust desktop suite for Q18 Pinnacle localization QA, game deconstruction, CAT translation, and reverse engineering**
 
-- Full STORM Q16 Absolute auditing (3,400 rules, 150 blocks, 47 gates, 43D scorecard, 222 linter checks) plus native CV and text scanning
+- Full STORM Q18 Pinnacle auditing (3,560 rules, 160 blocks, 56 gates, 50D scorecard, 234 linter checks) plus native CV and text scanning
 - Memory-safe pure-Rust Ren'Py `.rpa` parser (zero `pickle.loads`), strict archive sanitization, Windows DPAPI API key encryption, and shell-free subprocess launches
 - CAT workbench (TMX/TBX/PO/XLIFF), VWF dialogue simulator, `1x`-`12x` pixel texture editor, disassemblers, IPS/BPS/UPS patches, and Hex/Archive Diff
 - 9 themes, 13 accents, 11 offline embedded fonts (`Century Gothic` default), 16 alphabetical languages (with RTL), themed tray, and dual-mirror silent auto-updates
@@ -116,9 +117,9 @@ Run `Setup.exe` to install into `C:\Program Files\STORM TRANSLATE GAMES AGENT` o
 
 <div>
 
-**Suite universal en Rust para QA de localización Q16 Absolute, análisis de juegos, traducción CAT e ingeniería inversa**
+**Suite universal en Rust para QA de localización Q18 Pinnacle, análisis de juegos, traducción CAT e ingeniería inversa**
 
-- Auditoría completa STORM Q16 Absolute (3 400 reglas, 150 bloques, 47 puertas, escala 43D, 222 comprobaciones)
+- Auditoría completa STORM Q18 Pinnacle (3 560 reglas, 160 bloques, 56 puertas, escala 50D, 234 comprobaciones)
 - Analizador seguro de `.rpa` en Rust puro (sin `pickle.loads`), cifrado Windows DPAPI y sanitización estricta de archivos
 - Centro CAT (TMX/TBX/PO/XLIFF), simulador VWF, editor de texturas (`1x`-`12x`), desensambladores, parches IPS/BPS/UPS y Diff
 - 9 temas, 13 acentos, 11 fuentes offline, 16 idiomas (con RTL), bandeja del sistema y actualizaciones automáticas silenciosas
@@ -134,9 +135,9 @@ Ejecute `Setup.exe` o extraiga `Portable.zip` para iniciar `STORM TRANSLATE GAME
 
 <div>
 
-**Suite Rust tout-en-un pour l'audit QA Q16 Absolute, l'extraction de jeux, la traduction CAT et la rétro-ingénierie**
+**Suite Rust tout-en-un pour l'audit QA Q18 Pinnacle, l'extraction de jeux, la traduction CAT et la rétro-ingénierie**
 
-- Audit complet STORM Q16 Absolute (3 400 règles, 150 blocs, 47 portes, score 43D, 222 vérifications)
+- Audit complet STORM Q18 Pinnacle (3 560 règles, 160 blocs, 56 portes, score 50D, 234 vérifications)
 - Analyseur `.rpa` sûr en Rust pur (sans `pickle.loads`), chiffrement Windows DPAPI et assainissement strict des archives
 - Centre CAT (TMX/TBX/PO/XLIFF), simulateur VWF, éditeur de textures (`1x`-`12x`), désassembleurs, patchs IPS/BPS/UPS et Diff
 - 9 thèmes, 13 accents, 11 polices hors ligne, 16 langues (dont RTL), zone de notification et mises à jour silencieuses
@@ -152,9 +153,9 @@ Lancez `Setup.exe` ou extrayez `Portable.zip` pour exécuter `STORM TRANSLATE GA
 
 <div>
 
-**Suite Rust completa per audit QA Q16 Absolute, estrazione giochi, traduzione CAT e reverse engineering**
+**Suite Rust completa per audit QA Q18 Pinnacle, estrazione giochi, traduzione CAT e reverse engineering**
 
-- Audit completo STORM Q16 Absolute (3 400 regole, 150 blocchi, 47 gate, punteggio 43D, 222 controlli)
+- Audit completo STORM Q18 Pinnacle (3 560 regole, 160 blocchi, 56 gate, punteggio 50D, 234 controlli)
 - Parser `.rpa` sicuro in Rust puro (senza `pickle.loads`), crittografia Windows DPAPI e sanitizzazione archivi
 - Centro CAT (TMX/TBX/PO/XLIFF), simulatore VWF, editor texture (`1x`-`12x`), disassembler, patch IPS/BPS/UPS e Diff
 - 9 temi, 13 accenti, 11 font offline, 16 lingue (con RTL), system tray e aggiornamenti silenziosi
@@ -170,9 +171,9 @@ Avvia `Setup.exe` o estrai `Portable.zip` per eseguire `STORM TRANSLATE GAMES AG
 
 <div>
 
-**Suíte Rust completa para auditoria QA Q16 Absolute, extração de jogos, tradução CAT e engenharia reversa**
+**Suíte Rust completa para auditoria QA Q18 Pinnacle, extração de jogos, tradução CAT e engenharia reversa**
 
-- Auditoria completa STORM Q16 Absolute (3 400 regras, 150 blocos, 47 portas, nota 43D, 222 verificações)
+- Auditoria completa STORM Q18 Pinnacle (3 560 regras, 160 blocos, 56 portas, nota 50D, 234 verificações)
 - Parser `.rpa` seguro em Rust puro (sem `pickle.loads`), criptografia Windows DPAPI e sanitização de arquivos
 - Centro CAT (TMX/TBX/PO/XLIFF), simulador VWF, editor de texturas (`1x`-`12x`), desmontadores, patches IPS/BPS/UPS e Diff
 - 9 temas, 13 acentos, 11 fontes offline, 16 idiomas (com RTL), bandeja do sistema e atualizações silenciosas
@@ -188,9 +189,9 @@ Execute `Setup.exe` ou extraia `Portable.zip` para iniciar `STORM TRANSLATE GAME
 
 <div>
 
-**Bộ công cụ Rust toàn diện kiểm tra QA Q16 Absolute, phân tích game, dịch CAT và dịch ngược**
+**Bộ công cụ Rust toàn diện kiểm tra QA Q18 Pinnacle, phân tích game, dịch CAT và dịch ngược**
 
-- Kiểm tra đầy đủ STORM Q16 Absolute (3 400 quy tắc, 150 khối, 47 cổng, điểm 43D, 222 phép kiểm)
+- Kiểm tra đầy đủ STORM Q18 Pinnacle (3 560 quy tắc, 160 khối, 56 cổng, điểm 50D, 234 phép kiểm)
 - Trình đọc `.rpa` bằng Rust thuần an toàn (không dùng `pickle.loads`), mã hóa Windows DPAPI và lọc tên tệp nghiêm ngặt
 - Trung tâm CAT (TMX/TBX/PO/XLIFF), mô phỏng VWF, trình sửa texture (`1x`-`12x`), disassembler, vá IPS/BPS/UPS và Diff
 - 9 giao diện, 13 màu nhấn, 11 phông offline, 16 ngôn ngữ (có RTL), khay hệ thống và cập nhật nền im lặng
@@ -206,9 +207,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**Універсальны камбайн на Rust для аўдыту лакалізацый Q16 Absolute, разбору гульняў, CAT-перакладу і рэверс-інжынірынгу**
+**Універсальны камбайн на Rust для аўдыту лакалізацый Q18 Pinnacle, разбору гульняў, CAT-перакладу і рэверс-інжынірынгу**
 
-- Поўны аўдыт па стандарце STORM Q16 Absolute (3 400 правіл, 150 блокаў, 47 гейтаў, ацэнка 43D, 222 праверкі)
+- Поўны аўдыт па стандарце STORM Q18 Pinnacle (3 560 правіл, 160 блокаў, 56 гейтаў, ацэнка 50D, 234 праверкі)
 - Бяспечны парсер `.rpa` на чыстым Rust (без `pickle.loads`), шыфраванне Windows DPAPI і строгая санітызацыя архіваў
 - CAT-цэнтр (TMX/TBX/PO/XLIFF), сімулятар VWF, рэдактар тэкстур (`1x`-`12x`), дызасэмблеры, патчы IPS/BPS/UPS і Diff
 - 9 тэм, 13 акцэнтаў, 11 афлайн-шрыфтоў, 16 моў (з RTL), трэй і ціхія аўтаабнаўленні
@@ -224,9 +225,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**Универсальный комбайн на Rust для аудита локализаций Q16 Absolute, разбора игр, CAT-перевода и обратной разработки**
+**Универсальный комбайн на Rust для аудита локализаций Q18 Pinnacle, разбора игр, CAT-перевода и обратной разработки**
 
-- Полный аудит по стандарту STORM Q16 Absolute (3 400 правил, 150 блоков, 47 гейтов, оценка 43D, 222 проверки) плюс анализ за пределами правил
+- Полный аудит по стандарту STORM Q18 Pinnacle (3 560 правил, 160 блоков, 56 гейтов, оценка 50D, 234 проверки) плюс анализ за пределами правил
 - Безопасный парсер `Ren'Py .rpa` на чистом Rust (без `pickle.loads`), шифрование API-ключа через Windows DPAPI и строгая санитизация имен файлов из архивов
 - CAT-центр (TMX/TBX/PO/XLIFF), симулятор VWF, редактор текстур (`1x`-`12x`), дизассемблеры, патчи IPS/BPS/UPS и Hex/Archive Diff
 - 9 тем, 13 акцентов, 11 встроенных офлайн-шрифтов (`Century Gothic` по умолчанию), 16 языков (включая RTL), системный трей и тихие автообновления
@@ -242,9 +243,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**Універсальний комбайн на Rust для аудиту локалізацій Q16 Absolute, розбору ігор, CAT-перекладу та реверс-інжинірингу**
+**Універсальний комбайн на Rust для аудиту локалізацій Q18 Pinnacle, розбору ігор, CAT-перекладу та реверс-інжинірингу**
 
-- Повний аудит за стандартом STORM Q16 Absolute (3 400 правил, 150 блоків, 47 гейтів, оцінка 43D, 222 перевірки)
+- Повний аудит за стандартом STORM Q18 Pinnacle (3 560 правил, 160 блоків, 56 гейтів, оцінка 50D, 234 перевірки)
 - Безпечний парсер `.rpa` на чистому Rust (без `pickle.loads`), шифрування Windows DPAPI і сувора санітизація архівів
 - CAT-центр (TMX/TBX/PO/XLIFF), симулятор VWF, редактор текстур (`1x`-`12x`), дизасемблери, патчі IPS/BPS/UPS і Diff
 - 9 тем, 13 акцентів, 11 офлайн-шрифтів, 16 мов (з RTL), трей і тихі автооновлення
@@ -260,9 +261,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**Q16 Absolute لوکلائزیشن QA، گیم تجزیہ، CAT ترجمہ اور ریورس انجینئرنگ کے لیے مکمل Rust ایپ**
+**Q18 Pinnacle لوکلائزیشن QA، گیم تجزیہ، CAT ترجمہ اور ریورس انجینئرنگ کے لیے مکمل Rust ایپ**
 
-- STORM Q16 Absolute کا مکمل آڈٹ (3 400 اصول، 150 بلاکس، 47 گیٹس، 43D اسکور، 222 چیکس)
+- STORM Q18 Pinnacle کا مکمل آڈٹ (3 560 اصول، 160 بلاکس، 56 گیٹس، 50D اسکور، 234 چیکس)
 - محفوظ Rust `.rpa` پارسر (`pickle.loads` کے بغیر)، Windows DPAPI خفیہ کاری اور سخت فائل نام صفائی
 - CAT سینٹر (TMX/TBX/PO/XLIFF)، VWF سمیلیٹر، ٹیکسچر ایڈیٹر (`1x`-`12x`)، ڈس اسمبلرز، IPS/BPS/UPS پیچز اور Diff
 - 9 تھیمز، 13 رنگ، 11 آف لائن فونٹس، 16 زبانیں (RTL سمیت)، سسٹم ٹرے اور خاموش آٹو اپ ڈیٹس
@@ -278,9 +279,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**أداة Rust متكاملة لتدقيق التعريب بمعيار Q16 Absolute وتحليل الألعاب وترجمة CAT والهندسة العكسية**
+**أداة Rust متكاملة لتدقيق التعريب بمعيار Q18 Pinnacle وتحليل الألعاب وترجمة CAT والهندسة العكسية**
 
-- فحص شامل وفق معيار STORM Q16 Absolute (3 400 قاعدة، 150 كتلة، 47 بوابة، تقييم 43D، 222 فحصاً)
+- فحص شامل وفق معيار STORM Q18 Pinnacle (3 560 قاعدة، 160 كتلة، 56 بوابة، تقييم 50D، 234 فحصاً)
 - محلل `.rpa` آمن بلغة Rust الخالصة (بدون `pickle.loads`) وتشفير Windows DPAPI وتطهير صارم لأسماء الملفات
 - مركز CAT (TMX/TBX/PO/XLIFF) ومحاكاة VWF ومحرر قوام (`1x`-`12x`) ومفككات ورقع IPS/BPS/UPS وDiff
 - 9 سمات و13 لوناً و11 خطاً محلياً و16 لغة (بما في ذلك RTL) وشريط نظام وتحديثات صامتة
@@ -296,9 +297,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**Q16 Absolute लोकलाइज़ेशन QA, गेम विश्लेषण, CAT अनुवाद और रिवर्स इंजीनियरिंग के लिए संपूर्ण Rust सुइट**
+**Q18 Pinnacle लोकलाइज़ेशन QA, गेम विश्लेषण, CAT अनुवाद और रिवर्स इंजीनियरिंग के लिए संपूर्ण Rust सुइट**
 
-- STORM Q16 Absolute पूर्ण ऑडिट (3 400 नियम, 150 ब्लॉक, 47 गेट, 43D स्कोर, 222 जांच)
+- STORM Q18 Pinnacle पूर्ण ऑडिट (3 560 नियम, 160 ब्लॉक, 56 गेट, 50D स्कोर, 234 जांच)
 - सुरक्षित शुद्ध-Rust `.rpa` पार्सर (`pickle.loads` के बिना), Windows DPAPI एन्क्रिप्शन और सख्त आर्काइव सैनिटाइज़ेशन
 - CAT केंद्र (TMX/TBX/PO/XLIFF), VWF सिम्युलेटर, टेक्सचर एडिटर (`1x`-`12x`), डिसअसेंबलर, IPS/BPS/UPS पैच और Diff
 - 9 थीम, 13 एक्सेंट, 11 ऑफ़लाइन फ़ॉन्ट, 16 भाषाएं (RTL सहित), सिस्टम ट्रे और शांत ऑटो-अपडेट
@@ -314,9 +315,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**Q16 Absolute লোকালাইজেশন QA, গেম বিশ্লেষণ, CAT অনুবাদ ও রিভার্স ইঞ্জিনিয়ারিংয়ের Rust স্যুট**
+**Q18 Pinnacle লোকালাইজেশন QA, গেম বিশ্লেষণ, CAT অনুবাদ ও রিভার্স ইঞ্জিনিয়ারিংয়ের Rust স্যুট**
 
-- সম্পূর্ণ STORM Q16 Absolute অডিট (3 400 নিয়ম, 150 ব্লক, 47 গেট, 43D স্কোর, 222 পরীক্ষা)
+- সম্পূর্ণ STORM Q18 Pinnacle অডিট (3 560 নিয়ম, 160 ব্লক, 56 গেট, 50D স্কোর, 234 পরীক্ষা)
 - নিরাপদ খাঁটি-Rust `.rpa` পার্সার (`pickle.loads` ছাড়া), Windows DPAPI এনক্রিপশন ও কঠোর আর্কাইভ স্যানিটাইজেশন
 - CAT কেন্দ্র (TMX/TBX/PO/XLIFF), VWF সিমুলেটর, টেক্সচার এডিটর (`1x`-`12x`), ডিসঅ্যাসেম্বলার, IPS/BPS/UPS প্যাচ ও Diff
 - 9 থিম, 13 অ্যাকসেন্ট, 11 অফলাইন ফন্ট, 16 ভাষা (RTL সহ), সিস্টেম ট্রে ও নীরব অটো-আপডেট
@@ -332,9 +333,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**Q16 Absolute ローカライズQA・ゲーム解析・CAT翻訳・リバースエンジニアリング用Rust統合ツール**
+**Q18 Pinnacle ローカライズQA・ゲーム解析・CAT翻訳・リバースエンジニアリング用Rust統合ツール**
 
-- STORM Q16 Absolute 完全監査 (3 400ルール、150ブロック、47ゲート、43D評価、222チェック)
+- STORM Q18 Pinnacle 完全監査 (3 560ルール、160ブロック、56ゲート、50D評価、234チェック)
 - 安全な純Rust製 `.rpa` パーサー (`pickle.loads` 不使用)、Windows DPAPI暗号化、厳格なアーカイブパス検証
 - CATセンター (TMX/TBX/PO/XLIFF)、VWFシミュレーター、テクスチャエディタ (`1x`-`12x`)、逆アセンブラ、IPS/BPS/UPSパッチ、Diff
 - 9テーマ、13アクセント、11オフラインフォント、16言語 (RTL対応)、システムトレイ、サイレント自動更新
@@ -350,9 +351,9 @@ Chạy `Setup.exe` hoặc giải nén `Portable.zip` rồi mở `STORM TRANSLATE
 
 <div>
 
-**基于 Rust 的 Q16 Absolute 本地化 QA、游戏解包、CAT 翻译与逆向工程一体化桌面工具**
+**基于 Rust 的 Q18 Pinnacle 本地化 QA、游戏解包、CAT 翻译与逆向工程一体化桌面工具**
 
-- 完整支持 STORM Q16 Absolute 审计（3 400 条规则、150 个模块、47 道门禁、43D 评分、222 项检查）
+- 完整支持 STORM Q18 Pinnacle 审计（3 560 条规则、160 个模块、56 道门禁、50D 评分、234 项检查）
 - 安全纯 Rust `.rpa` 解析器（移除 `pickle.loads`）、Windows DPAPI 密钥加密与严格归档路径净化
 - CAT 工作台（TMX/TBX/PO/XLIFF）、VWF 对话模拟器、贴图编辑器（`1x`-`12x`）、反汇编器、IPS/BPS/UPS 补丁与 Diff
 - 9 款主题、13 种强调色、11 款离线字体、16 种语言（含 RTL）、系统托盘与静默自动更新

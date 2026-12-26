@@ -14,7 +14,7 @@ use tokio::process::Command;
 use crate::models::{
     find_gate_meta, sanitize_no_emdash, AuditIssue, BBoxPx, GateResult, IssueOrigin,
     IssueSeverity, LogLine, RuleSearchHit, RuleStats, ScorecardDim, ALL_DIMENSIONS, ALL_GATES,
-    CURRENT_RULES_VERSION,
+    CURRENT_BLOCKS_COUNT, CURRENT_LINTER_CHECKS, CURRENT_RULES_VERSION,
 };
 use crate::storage::read_text_bom_safe;
 use crate::target_resolver::DiscoveredImage;
@@ -28,6 +28,8 @@ pub fn configure_silent_command(cmd: &mut Command) {
     cmd.env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .env("STORM_QA_HIDDEN", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .env("STORM_TEST_HEADLESS", "1")
         .env("SDL_AUDIODRIVER", "dummy")
         .env("AUDIODEV", "null")
         .env("ALSOFT_DRIVERS", "null")
@@ -44,10 +46,13 @@ pub fn configure_silent_std_command(cmd: &mut std::process::Command) {
     cmd.env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .env("STORM_QA_HIDDEN", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .env("STORM_TEST_HEADLESS", "1")
         .env("SDL_AUDIODRIVER", "dummy")
         .env("AUDIODEV", "null")
         .env("ALSOFT_DRIVERS", "null")
         .env("PULSE_SERVER", "none")
+        .env("QT_QPA_PLATFORM", "offscreen")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -57,6 +62,52 @@ pub fn configure_silent_std_command(cmd: &mut std::process::Command) {
         cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     }
 }
+
+#[cfg(target_os = "windows")]
+pub fn assign_pid_to_kill_on_close_job(pid: u32) {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+    use windows_sys::Win32::Foundation::CloseHandle;
+
+    static JOB_HANDLE: OnceLock<usize> = OnceLock::new();
+    let job = *JOB_HANDLE.get_or_init(|| unsafe {
+        let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if h.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            h,
+            JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 {
+            CloseHandle(h);
+            return 0;
+        }
+        h as usize
+    });
+    if job == 0 {
+        return;
+    }
+    unsafe {
+        let proc_h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+        if !proc_h.is_null() {
+            let _ = AssignProcessToJobObject(job as windows_sys::Win32::Foundation::HANDLE, proc_h);
+            CloseHandle(proc_h);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn assign_pid_to_kill_on_close_job(_pid: u32) {}
 
 pub fn kill_process_tree(pid: u32) {
     #[cfg(target_os = "windows")]
@@ -87,9 +138,9 @@ pub fn query_rules_stats(python_exe: &str, tools_dir: &str) -> RuleStats {
     let script = Path::new(tools_dir).join("storm_rules.py");
     let default_stats = RuleStats {
         rules_count: CURRENT_RULES_VERSION,
-        blocks_count: 150,
+        blocks_count: CURRENT_BLOCKS_COUNT,
         gates_count: ALL_GATES.len() as u32,
-        linter_checks: 222,
+        linter_checks: CURRENT_LINTER_CHECKS,
     };
     if !script.is_file() {
         return default_stats;
@@ -100,9 +151,9 @@ pub fn query_rules_stats(python_exe: &str, tools_dir: &str) -> RuleStats {
     if let Ok(out) = cmd.output() {
         let text = String::from_utf8_lossy(&out.stdout);
         let rules = extract_first_u32(&text, r"rules_count:\s*(\d+)").unwrap_or(CURRENT_RULES_VERSION);
-        let blocks = extract_first_u32(&text, r"blocks_count:\s*(\d+)").unwrap_or(150);
+        let blocks = extract_first_u32(&text, r"blocks_count:\s*(\d+)").unwrap_or(CURRENT_BLOCKS_COUNT);
         let gates = extract_first_u32(&text, r"gates_count:\s*(\d+)").unwrap_or(ALL_GATES.len() as u32);
-        let checks = extract_first_u32(&text, r"linter_checks:\s*(\d+)").unwrap_or(222);
+        let checks = extract_first_u32(&text, r"linter_checks:\s*(\d+)").unwrap_or(CURRENT_LINTER_CHECKS);
         return RuleStats {
             rules_count: rules,
             blocks_count: blocks,
@@ -205,6 +256,9 @@ where
         .spawn()
         .map_err(|e| format!("Failed to spawn background process: {e}"))?;
     let pid = child.id();
+    if let Some(p) = pid {
+        assign_pid_to_kill_on_close_job(p);
+    }
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -288,16 +342,17 @@ where
     let out_json = cache_dir.join("quality_report.json");
     let _ = fs::remove_file(&out_json);
 
+    let audit_started = std::time::SystemTime::now();
     let lvl_num: u32 = target_level
         .trim_start_matches('Q')
         .trim_start_matches('q')
         .parse()
-        .unwrap_or(16);
-    let gate_supports_q16 = fs::read_to_string(&script)
-        .map(|s| s.contains("\"Q16\"") && s.contains("choices="))
-        .unwrap_or(false);
+        .unwrap_or(18);
+    let script_src = fs::read_to_string(&script).unwrap_or_default();
+    let wanted_token = format!("\"Q{lvl_num}\"");
+    let gate_supports_target = script_src.contains(&wanted_token) && script_src.contains("choices=");
     let runner_script = Path::new(tools_dir).join("storm_qa_runner.py");
-    let use_qa_runner = lvl_num >= 14 && !gate_supports_q16 && runner_script.is_file();
+    let use_qa_runner = lvl_num >= 14 && !gate_supports_target && runner_script.is_file();
 
     let mut cmd = Command::new(python_exe);
     let launched_name: &str;
@@ -317,12 +372,19 @@ where
         if all_files {
             cmd.arg("--all-files");
         }
+        if let Some(bp) = build_path {
+            if bp.is_file() {
+                cmd.arg("--build").arg(bp);
+            }
+        }
     } else {
         launched_name = "storm_dual_quality_gate.py";
-        let cli_level = if lvl_num >= 14 && !gate_supports_q16 {
-            "Q13"
-        } else {
+        let cli_level = if gate_supports_target || lvl_num <= 13 {
             target_level
+        } else if script_src.contains("\"Q16\"") {
+            "Q16"
+        } else {
+            "Q13"
         };
         cmd.arg(&script)
             .arg("--game")
@@ -360,12 +422,18 @@ where
     .await?;
     on_log("info", &format!("storm_dual_quality_gate.py завершился с кодом {code}"));
 
-    // Load quality_report.json from cache_dir or game_dir/qa/reports/
+    // Load quality_report.json from cache_dir or fresh game_dir/qa/reports/ (ignore stale reports)
+    let is_fresh = |path: &Path| -> bool {
+        fs::metadata(path)
+            .and_then(|m| m.modified())
+            .map(|mt| mt + std::time::Duration::from_secs(2) >= audit_started)
+            .unwrap_or(false)
+    };
     let primary_report = if out_json.is_file() {
         Some(out_json)
     } else {
         let fallback = game_dir.join("qa").join("reports").join("quality_report.json");
-        if fallback.is_file() {
+        if fallback.is_file() && is_fresh(&fallback) {
             Some(fallback)
         } else {
             None
@@ -403,8 +471,8 @@ where
         .map(|i| format!("{}|{}|{}|{}", i.gate, i.code, i.where_loc, i.message))
         .collect();
 
-    for rdir in aux_dirs {
-        let Ok(rd) = fs::read_dir(&rdir) else { continue };
+    for (dir_idx, rdir) in aux_dirs.iter().enumerate() {
+        let Ok(rd) = fs::read_dir(rdir) else { continue };
         for entry in rd.flatten() {
             let p = entry.path();
             let fname = p
@@ -413,6 +481,9 @@ where
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if !fname.ends_with(".json") || fname == "quality_report.json" || fname == "remediation_plan.json" {
+                continue;
+            }
+            if dir_idx > 0 && !is_fresh(&p) {
                 continue;
             }
             if let Ok(txt) = read_text_bom_safe(&p) {
@@ -729,8 +800,26 @@ fn tool_to_gate_with_file(tool: &str, fname: &str) -> &'static str {
         "G-LINGUISTIC-LAYOUT"
     } else if combined.contains("viewport_overflow") {
         "G-VIEWPORT-OVERFLOW"
+    } else if combined.contains("pinnacle") || combined.contains("evidence_integrity") || combined.contains("dynamic_interpolation") || combined.contains("reproducible_engineering") {
+        if combined.contains("evidence") || combined.contains("k32") || combined.contains("sha256") {
+            "G-EVIDENCE-INTEGRITY"
+        } else if combined.contains("interpolat") || combined.contains("k33") || combined.contains("cldr") {
+            "G-DYNAMIC-INTERPOLATION"
+        } else if combined.contains("reproduc") || combined.contains("k34") || combined.contains("save_parity") {
+            "G-REPRODUCIBLE-ENGINEERING"
+        } else {
+            "G-PINNACLE"
+        }
     } else if combined.contains("q16_precision") {
-        if combined.contains("confusable") {
+        if combined.contains("stat_block") || combined.contains("k26") {
+            "G-STAT-BLOCK-UNIFORMITY"
+        } else if combined.contains("label_value") || combined.contains("right_align") || combined.contains("k27") {
+            "G-LABEL-VALUE-LAYOUT"
+        } else if combined.contains("sidebearing") || combined.contains("lsb") || combined.contains("k28") {
+            "G-GLYPH-SIDEBEARING"
+        } else if combined.contains("rpg_term") || combined.contains("k29") {
+            "G-LITERARY-RPG-TERMS"
+        } else if combined.contains("confusable") {
             "G-ANTI-CONFUSABLE"
         } else if combined.contains("collision") || combined.contains("uniform") || combined.contains("layout_geom") {
             "G-UI-LAYOUT-GEOMETRY"
@@ -739,6 +828,8 @@ fn tool_to_gate_with_file(tool: &str, fname: &str) -> &'static str {
         } else {
             "G-CYRILLIC-METRICS"
         }
+    } else if combined.contains("transcendent") {
+        "G-TRANSCENDENT"
     } else if combined.contains("desktop_ui") {
         "G-DESKTOP-UI"
     } else if combined.contains("serialization") || combined.contains("pc_launcher") {
@@ -855,8 +946,15 @@ fn recommendation_for_gate(gate: &str, msg: &str) -> String {
         "G-CONTEXT-GRAMMAR" => "Исправьте контекстный перевод UI, род говорящего/адресата, 6 падежей, плюрализацию 1/2-4/5+ и ты/вы.".to_string(),
         "G-SERIALIZATION" => "Проверьте ключи XML/JSON/INI/.NET #US, BOM, локаль чисел и целостность ресурсов ПК.".to_string(),
         "G-DESKTOP-UI" => "Проверьте границы WinForms/Win32, DPI-масштабирование и каноническую верстку установщика.".to_string(),
-        "G-APEX" | "G-PARAGON" | "G-ULTIMATE" | "G-SOVEREIGN" | "G-IMMORTAL" | "G-ABSOLUTE" => {
-            "Закройте все блокирующие проверки профилей Q11-Q16 и обновите подписи в qa/studio_council_report.json.".to_string()
+        "G-STAT-BLOCK-UNIFORMITY" => "Выровняйте шрифт и масштаб scaleX=1.0 внутри всех блоков характеристик и таблиц статов (K26).".to_string(),
+        "G-LABEL-VALUE-LAYOUT" => "Обеспечьте зазор 8-12px между подписью и значением, выравнивание чисел по правому краю и клиренс шкал (K27).".to_string(),
+        "G-GLYPH-SIDEBEARING" => "Сбалансируйте оптические апроши глифов (|opt_LSB - opt_RSB| <= 1px) в атласе шрифта (K28).".to_string(),
+        "G-LITERARY-RPG-TERMS" => "Замените обрезанные термины на полные литературные RPG-термины и проверьте падежи количеств (K29).".to_string(),
+        "G-EVIDENCE-INTEGRITY" => "Обеспечьте криптографическую SHA-256 привязку улик, уберите TODO-заглушки и скрытые поблажки (K32).".to_string(),
+        "G-DYNAMIC-INTERPOLATION" => "Проверьте порядок и типы плейсхолдеров %s/%d, склоняемые слоты и CLDR-плюрализацию 1/2/5/11/21/100 (K33).".to_string(),
+        "G-REPRODUCIBLE-ENGINEERING" => "Обеспечьте детерминированную сборку (run1 == run2), гигиену бинарников и двусторонний паритет сохранений 1G<->MOD (K34).".to_string(),
+        "G-APEX" | "G-PARAGON" | "G-ULTIMATE" | "G-SOVEREIGN" | "G-IMMORTAL" | "G-ABSOLUTE" | "G-TRANSCENDENT" | "G-PINNACLE" => {
+            "Закройте все блокирующие проверки профилей Q11-Q18 Pinnacle и обновите подписи 12 ролей в qa/studio_council_report.json (K35).".to_string()
         }
         _ => {
             if msg.contains("qa/") || msg.contains("metrics.json") {
@@ -941,7 +1039,8 @@ where
     let py_code = r##"
 import sys, os, re, json, shutil, tempfile, subprocess
 tools_dir = sys.argv[1]
-items = json.loads(sys.argv[2])
+with open(sys.argv[2], "r", encoding="utf-8") as _f:
+    items = json.load(_f)
 sys.path.insert(0, tools_dir)
 
 try:
@@ -1520,8 +1619,23 @@ print(json.dumps({
 }, ensure_ascii=False))
 "##;
 
+    let run_id = format!(
+        "storm_vis_{}_{}",
+        std::process::id(),
+        chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let tmp_script = std::env::temp_dir().join(format!("{run_id}.py"));
+    let tmp_items = std::env::temp_dir().join(format!("{run_id}.json"));
+    if fs::write(&tmp_script, py_code.as_bytes()).is_err()
+        || fs::write(&tmp_items, paths_json.as_bytes()).is_err()
+    {
+        let _ = fs::remove_file(&tmp_script);
+        let _ = fs::remove_file(&tmp_items);
+        return Vec::new();
+    }
+
     let mut cmd = Command::new(python_exe);
-    cmd.arg("-c").arg(py_code).arg(tools_dir).arg(&paths_json);
+    cmd.arg(&tmp_script).arg(tools_dir).arg(&tmp_items);
     configure_silent_command(&mut cmd);
 
     let mut stdout_buf = String::new();
@@ -1530,6 +1644,8 @@ print(json.dumps({
         stdout_buf.push('\n');
     })
     .await;
+    let _ = fs::remove_file(&tmp_script);
+    let _ = fs::remove_file(&tmp_items);
 
     let mut issues = Vec::new();
     let json_line = stdout_buf

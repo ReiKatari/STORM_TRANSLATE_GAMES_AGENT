@@ -396,9 +396,19 @@ unsafe fn set_clip_format(format: u32, data: &[u8]) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn with_clipboard<F: FnOnce() -> Result<(), String>>(f: F) -> Result<(), String> {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return Err("Не удалось открыть буфер обмена Windows".to_string());
+        let owner = GetActiveWindow();
+        let mut opened = false;
+        for attempt in 0..5 {
+            if OpenClipboard(owner) != 0 || OpenClipboard(std::ptr::null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+        }
+        if !opened {
+            return Err("Не удалось открыть буфер обмена Windows (занят другим процессом)".to_string());
         }
         if EmptyClipboard() == 0 {
             CloseClipboard();
@@ -513,10 +523,10 @@ pub fn copy_rich_bundle(
         with_clipboard(|| unsafe {
             set_clip_format(CF_UNICODETEXT, &txt_bytes)?;
             if fmt_html != 0 {
-                let _ = set_clip_format(fmt_html, &html_bytes);
+                set_clip_format(fmt_html, &html_bytes)?;
             }
             if let Some(hd) = hdrop_bytes {
-                let _ = set_clip_format(CF_HDROP, &hd);
+                set_clip_format(CF_HDROP, &hd)?;
             }
             Ok(())
         })

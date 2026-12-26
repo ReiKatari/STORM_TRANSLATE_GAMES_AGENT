@@ -48,8 +48,9 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, EnumWindows, GetWindowTextW, IsIconic, SetForegroundWindow,
-    ShowWindow, MSGFLT_ALLOW, SW_RESTORE, SW_SHOW,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, EnumWindows, FindWindowW,
+    GetWindowTextW, IsIconic, IsWindowVisible, MessageBoxW, PostMessageW, SetForegroundWindow,
+    ShowWindow, ASFW_ANY, MB_ICONERROR, MB_OK, MSGFLT_ALLOW, SW_RESTORE, SW_SHOW,
 };
 use wry::http::{header::CONTENT_TYPE, Response};
 use wry::{DragDropEvent, WebContext, WebViewBuilder};
@@ -90,6 +91,7 @@ struct BackendState {
     translate_cancel: Option<Arc<AtomicBool>>,
     batch_dossiers: Vec<crate::models::BatchEntry>,
     update_info: Option<UpdateInfo>,
+    verified_update_path: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -111,17 +113,59 @@ fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
+fn show_fatal_dialog(title: &str, body: &str) {
+    let w_title = to_wide(title);
+    let w_body = to_wide(body);
+    unsafe {
+        MessageBoxW(ptr::null_mut(), w_body.as_ptr(), w_title.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
+fn install_safe_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
+            .unwrap_or("panic");
+        let safe_msg = format!(
+            "[{}] PANIC at {}: {}
+",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            loc,
+            msg.chars().take(400).collect::<String>()
+        );
+        let log_path = storage::app_data_dir().join("last_crash.log");
+        let _ = std::fs::write(&log_path, safe_msg.as_bytes());
+    }));
+}
+
 fn activate_existing_instance() -> bool {
     unsafe {
         let name = to_wide("Local\\STORM_TRANSLATE_GAMES_AGENT_SINGLE_V1");
         let _mutex = CreateMutexW(ptr::null(), 1, name.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let cls = to_wide(tray::TRAY_HOST_CLASS);
+            let tray_hwnd = FindWindowW(cls.as_ptr(), ptr::null());
+            if !tray_hwnd.is_null() {
+                let _ = PostMessageW(tray_hwnd, tray::WM_RESTORE_MAIN, 0, 0);
+                return true;
+            }
             unsafe extern "system" fn enum_proc(hwnd: HWND, _lp: LPARAM) -> BOOL {
+                if IsWindowVisible(hwnd) == 0 && IsIconic(hwnd) == 0 {
+                    return 1;
+                }
                 let mut buf = [0u16; 160];
                 let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
                 if len > 0 {
                     let title = String::from_utf16_lossy(&buf[..len as usize]);
-                    if title.starts_with(APP_NAME) {
+                    if title == APP_NAME {
                         if IsIconic(hwnd) != 0 {
                             ShowWindow(hwnd, SW_RESTORE);
                         } else {
@@ -1185,12 +1229,16 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             let info_opt = ctrl.lock_state().update_info.clone();
             if let Some(info) = info_opt {
                 let proxy = ctrl.proxy.clone();
+                let state_c = Arc::clone(&ctrl.state);
                 ctrl.rt.spawn_blocking(move || {
                     let res = updater::download_and_verify_installer(&info, &mirror, |got, total, pct| {
                         let _ = proxy.send_event(UserEvent::UpdateProgress { downloaded: got, total, pct });
                     });
                     match res {
                         Ok(path) => {
+                            if let Ok(mut st) = state_c.lock() {
+                                st.verified_update_path = Some(path.clone());
+                            }
                             let p_str = path.to_string_lossy().to_string();
                             let js = format!(
                                 "window.__stormUpdateDownloaded && window.__stormUpdateDownloaded({});",
@@ -1210,15 +1258,28 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "install_update" => {
-            if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) {
-                let path = PathBuf::from(p);
-                let ok_name = path.file_name().and_then(|n| n.to_str()).map(|s| s.to_ascii_lowercase().ends_with(".exe")).unwrap_or(false);
+            // Strictly launch only the backend-verified downloaded installer path (never trust arbitrary IPC path)
+            let verified_opt = ctrl.lock_state().verified_update_path.clone();
+            if let Some(path) = verified_opt {
+                let ok_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_ascii_lowercase().ends_with(".exe"))
+                    .unwrap_or(false);
                 if path.is_file() && ok_name && updater::verify_authenticode(&path) {
-                    let _ = std::process::Command::new(&path).spawn();
-                    let _ = ctrl.proxy.send_event(UserEvent::ExitApp);
+                    match std::process::Command::new(&path).spawn() {
+                        Ok(_) => {
+                            let _ = ctrl.proxy.send_event(UserEvent::ExitApp);
+                        }
+                        Err(e) => {
+                            ctrl.send_toast("error", &format!("Не удалось запустить установщик: {e}"));
+                        }
+                    }
                 } else {
-                    ctrl.send_toast("error", "Проверка подписи установщика не пройдена");
+                    ctrl.send_toast("error", "Проверка подписи CN=STORM TEAM установщика не пройдена");
                 }
+            } else {
+                ctrl.send_toast("error", "Сначала загрузите и проверьте установщик обновления");
             }
         }
         "pick_settings_dir" => {
@@ -1289,11 +1350,12 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     .pick_file()
                 {
                     if let Ok(txt) = storage::read_text_bom_safe(&file) {
-                        if let Ok(mut ns) = serde_json::from_str::<AppSettings>(&txt) {
+                        if let Ok(parsed) = serde_json::from_str::<AppSettings>(&txt) {
+                            let (mut ns, _) = storage::normalize_loaded_settings(parsed);
                             ns.silent_bg = true;
                             {
                                 let mut st = ctrl_c.lock_state();
-                                if ns.translator_api_key.is_empty() {
+                                if ns.translator_api_key.is_empty() || ns.translator_api_key == API_KEY_SENTINEL {
                                     ns.translator_api_key = st.settings.translator_api_key.clone();
                                 }
                                 st.settings = ns;
@@ -1349,6 +1411,22 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     let mut st = ctrl.lock_state();
                     if ns.translator_api_key == API_KEY_SENTINEL {
                         ns.translator_api_key = st.settings.translator_api_key.clone();
+                    }
+                    // Validate executable/tool path changes from WebView IPC
+                    if ns.python_exe != st.settings.python_exe {
+                        let p = Path::new(&ns.python_exe);
+                        let ok = ns.python_exe.eq_ignore_ascii_case("python")
+                            || (p.is_file() && p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("exe")).unwrap_or(false));
+                        if !ok { ns.python_exe = st.settings.python_exe.clone(); }
+                    }
+                    if ns.agy_exe != st.settings.agy_exe {
+                        let p = Path::new(&ns.agy_exe);
+                        let ok = ns.agy_exe.eq_ignore_ascii_case("agy")
+                            || (p.is_file() && p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("exe")).unwrap_or(false));
+                        if !ok { ns.agy_exe = st.settings.agy_exe.clone(); }
+                    }
+                    if ns.tools_dir != st.settings.tools_dir && !Path::new(&ns.tools_dir).is_dir() {
+                        ns.tools_dir = st.settings.tools_dir.clone();
                     }
                     top_changed = st.settings.always_on_top != ns.always_on_top;
                     new_top = ns.always_on_top;
@@ -2323,7 +2401,21 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_open_media_external" => {
             if let Some(p) = msg.payload.get("path").and_then(|x| x.as_str()) {
-                let _ = open::that(p);
+                let pt = p.trim();
+                let cand = Path::new(pt);
+                let ext = cand.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                let media_ok = matches!(
+                    ext.as_str(),
+                    "wav" | "ogg" | "mp3" | "flac" | "m4a" | "mp4" | "m4v" | "webm" | "ogv" | "mov" | "avi"
+                        | "srt" | "ass" | "ssa" | "vtt" | "png" | "jpg" | "jpeg" | "bmp" | "webp"
+                );
+                if !pt.is_empty() && !pt.contains("://") && !pt.starts_with("\\") && cand.is_file() && media_ok {
+                    if let Ok(canon) = std::fs::canonicalize(cand) {
+                        let _ = open::that(clean_windows_path(&canon));
+                    }
+                } else {
+                    ctrl.send_toast("warning", "Небезопасный медиа-путь заблокирован");
+                }
             }
         }
         "studio_toggle_region_patch" => {
@@ -2430,25 +2522,42 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
             }
         }
         "studio_build_copy" => {
-            let res = {
-                let mut st = ctrl.lock_state();
-                st.studio.as_mut().map(|studio| {
-                    let br = studio.active_branch_data().clone();
-                    let tbl = studio.tbl_map();
+            let job_opt = {
+                let st = ctrl.lock_state();
+                st.studio.as_ref().map(|studio| {
+                    (
+                        PathBuf::from(&studio.persisted.source_path),
+                        studio.persisted.active_branch.clone(),
+                        studio.project_dir.clone(),
+                        studio.texts.clone(),
+                        studio.active_branch_data().clone(),
+                        studio.textures.clone(),
+                        studio.media.clone(),
+                        studio.region_protections.clone(),
+                        studio.original_bugs.clone(),
+                        studio.tbl_map(),
+                        studio.re_report.clone(),
+                    )
+                })
+            };
+            if let Some((src_p, active_br, proj_dir, texts, br, textures, media, rps, bugs, tbl, re_rep)) = job_opt {
+                let ctrl_c = ctrl.clone();
+                ctrl.send_toast("info", "Сборка копии запущена в фоне...");
+                ctrl.rt.spawn_blocking(move || {
                     let built = deconstructor::build_patched_copy(
-                        Path::new(&studio.persisted.source_path),
-                        &studio.persisted.active_branch,
-                        &studio.project_dir,
-                        &studio.texts,
+                        &src_p,
+                        &active_br,
+                        &proj_dir,
+                        &texts,
                         &br.text_overrides,
-                        &studio.textures,
+                        &textures,
                         &br.texture_overrides,
-                        &studio.media,
+                        &media,
                         &br.subtitle_overrides,
-                        &studio.region_protections,
-                        &studio.original_bugs,
+                        &rps,
+                        &bugs,
                         tbl.as_ref(),
-                        studio.re_report.as_ref(),
+                        re_rep.as_ref(),
                     );
                     let final_b = match built {
                         Ok(b) => b,
@@ -2456,7 +2565,7 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                             success: false,
                             output_path: String::new(),
                             sha256: String::new(),
-                            branch: studio.persisted.active_branch.clone(),
+                            branch: active_br,
                             requested_edits: 0,
                             patched_texts: 0,
                             patched_textures: 0,
@@ -2472,32 +2581,31 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                             built_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
                         },
                     };
-                    studio.persisted.last_build = Some(final_b.clone());
-                    studio.save();
-                    final_b
-                })
-            };
-            match res {
-                Some(b) => {
-                    ctrl.push_state();
-                    if !b.success {
-                        let reason = b.failure_reason.clone().unwrap_or_else(|| "Сборка не выполнена".to_string());
-                        ctrl.send_toast("error", &reason);
-                        if let Ok(jb) = serde_json::to_string(&b) {
-                            let _ = ctrl.proxy.send_event(UserEvent::EvalJs(format!("window.__stormShowBuildReport && window.__stormShowBuildReport({jb});")));
+                    {
+                        let mut st = ctrl_c.lock_state();
+                        if let Some(ref mut studio) = st.studio {
+                            studio.persisted.last_build = Some(final_b.clone());
+                            studio.save();
                         }
-                    } else if b.skipped_count > 0 {
-                        ctrl.send_toast("warn", &format!("Собрано частично: применено текст:{}, текст-ры:{}, субт:{}, пропущено:{}",
-                            b.patched_texts, b.patched_textures, b.patched_subtitles, b.skipped_count));
-                        if let Ok(jb) = serde_json::to_string(&b) {
-                            let _ = ctrl.proxy.send_event(UserEvent::EvalJs(format!("window.__stormShowBuildReport && window.__stormShowBuildReport({jb});")));
+                    }
+                    ctrl_c.push_state();
+                    if !final_b.success {
+                        let reason = final_b.failure_reason.clone().unwrap_or_else(|| "Сборка не выполнена".to_string());
+                        ctrl_c.send_toast("error", &reason);
+                        if let Ok(jb) = serde_json::to_string(&final_b) {
+                            let _ = ctrl_c.proxy.send_event(UserEvent::EvalJs(format!("window.__stormShowBuildReport && window.__stormShowBuildReport({jb});")));
+                        }
+                    } else if final_b.skipped_count > 0 {
+                        ctrl_c.send_toast("warn", &format!("Собрано частично: применено текст:{}, текст-ры:{}, субт:{}, пропущено:{}",
+                            final_b.patched_texts, final_b.patched_textures, final_b.patched_subtitles, final_b.skipped_count));
+                        if let Ok(jb) = serde_json::to_string(&final_b) {
+                            let _ = ctrl_c.proxy.send_event(UserEvent::EvalJs(format!("window.__stormShowBuildReport && window.__stormShowBuildReport({jb});")));
                         }
                     } else {
-                        ctrl.send_toast("success", &format!("Вшито в копию: {} (текст:{}, текст-ры:{}, субт:{}, регион:{}, баги:{})",
-                            b.output_path, b.patched_texts, b.patched_textures, b.patched_subtitles, b.applied_region_patches, b.applied_bugfixes));
+                        ctrl_c.send_toast("success", &format!("Вшито в копию: {} (текст:{}, текст-ры:{}, субт:{}, регион:{}, баги:{})",
+                            final_b.output_path, final_b.patched_texts, final_b.patched_textures, final_b.patched_subtitles, final_b.applied_region_patches, final_b.applied_bugfixes));
                     }
-                }
-                None => {}
+                });
             }
         }
         "studio_test_build" => {
@@ -2917,12 +3025,19 @@ fn main() {
             .replace("src=\"/icon.png\"", &format!("src=\"{app_icon_url}\"")),
     );
 
+    install_safe_panic_hook();
     let rt = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
+        match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(3)
             .build()
-            .expect("Failed to start Tokio runtime"),
+        {
+            Ok(r) => r,
+            Err(e) => {
+                show_fatal_dialog(APP_NAME, &format!("Не удалось запустить асинхронный движок Tokio: {e}"));
+                return;
+            }
+        },
     );
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -2944,6 +3059,7 @@ fn main() {
         translate_cancel: None,
         batch_dossiers: Vec::new(),
         update_info: None,
+        verified_update_path: None,
     }));
 
     let ctrl = AppController { state: Arc::clone(&state), media: Arc::clone(&media), rt: Arc::clone(&rt), proxy: proxy.clone() };
@@ -2951,7 +3067,13 @@ fn main() {
     let version_title = APP_NAME.to_string();
     let mut wb = WindowBuilder::new().with_title(version_title).with_decorations(false).with_transparent(false).with_visible(false);
     if let Some(icon) = load_window_icon() { wb = wb.with_window_icon(Some(icon)); }
-    let window = wb.build(&event_loop).expect("Failed to create main window");
+    let window = match wb.build(&event_loop) {
+        Ok(w) => w,
+        Err(e) => {
+            show_fatal_dialog(APP_NAME, &format!("Не удалось создать главное окно приложения: {e}"));
+            return;
+        }
+    };
     window.set_min_inner_size(Some(LogicalSize::new(1140.0, 680.0)));
     let (init_sz, init_pos) = compute_initial_geometry(&window);
     window.set_inner_size(init_sz);
@@ -3014,7 +3136,21 @@ fn main() {
                 "/guide/settings.png" => ("image/png", GUIDE_SETTINGS_PNG.to_vec()),
                 _ => ("text/html; charset=utf-8", html_for_proto.as_bytes().to_vec()),
             };
-            Response::builder().status(200).header(CONTENT_TYPE, mime).body(body.into()).unwrap_or_else(|_| Response::new(Vec::new().into()))
+            let mut rb = Response::builder().status(200).header(CONTENT_TYPE, mime);
+            if mime.starts_with("text/html") {
+                rb = rb.header(
+                    "Content-Security-Policy",
+                    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                );
+            }
+            rb.body(body.into()).unwrap_or_else(|_| Response::new(Vec::new().into()))
+        })
+        .with_devtools(cfg!(debug_assertions))
+        .with_navigation_handler(|uri| {
+            uri.starts_with("http://storm.localhost/")
+                || uri.starts_with("https://storm.localhost/")
+                || uri.starts_with("storm://")
+                || uri == "about:blank"
         })
         .with_url("http://storm.localhost/index.html")
         .with_drag_drop_handler(move |event| match event {
@@ -3032,7 +3168,17 @@ fn main() {
             let _ = ipc_ctrl.proxy.send_event(UserEvent::Ipc(req.body().to_string()));
         })
         .build(&window)
-        .expect("Failed to build WebView2");
+        .unwrap_or_else(|e| {
+            show_fatal_dialog(
+                APP_NAME,
+                &format!(
+                    "Не удалось инициализировать Microsoft Edge WebView2 Runtime: {e}
+
+Установите Evergreen WebView2 Runtime (https://developer.microsoft.com/microsoft-edge/webview2/) и повторите запуск."
+                ),
+            );
+            std::process::exit(1);
+        });
 
     let show_proxy = proxy.clone();
     let auto_upd = settings.auto_check_updates;
@@ -3134,6 +3280,14 @@ fn main() {
                     }
                 }
                 UserEvent::UpdateProgress { downloaded, total, pct } => {
+                    if pct >= 100 {
+                        taskbar_ctrl.set_progress_state(win_hwnd, 0);
+                    } else if total > 0 {
+                        taskbar_ctrl.set_progress_state(win_hwnd, 2);
+                        taskbar_ctrl.set_progress_value(win_hwnd, downloaded, total);
+                    } else {
+                        taskbar_ctrl.set_progress_state(win_hwnd, 1);
+                    }
                     let js = format!("window.__stormUpdateProgress && window.__stormUpdateProgress({downloaded}, {total}, {pct});");
                     let _ = webview.evaluate_script(&js);
                 }

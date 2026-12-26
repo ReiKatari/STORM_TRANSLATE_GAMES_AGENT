@@ -1,0 +1,20 @@
+STORM TEAM Software License
+
+Copyright (c) 2026 STORM TEAM (ReiKatari). All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+STORM TRANSLATE GAMES AGENT (the "Software") for personal, non-commercial use
+and game localization QA/development, subject to the following conditions:
+
+1. Attribution: The original STORM TEAM copyright notice, publisher identity
+   ("STORM TEAM"), and this license notice must remain intact in all copies and
+   distributions of the Software.
+2. Integrity: Official signed installers and binaries are distributed through
+   GitHub Releases (ReiKatari/STORM_TRANSLATE_GAMES_AGENT) and STORM GAMES WORLD
+   and signed with Authenticode certificate CN=STORM TEAM, O=STORM TEAM.
+3. Third-Party Components: Open-source libraries (Rust crates, .NET runtime
+   bindings) and embedded SIL OFL 1.1 fonts included in the Software remain
+   governed by their respective licenses listed in THIRD_PARTY_LICENSES.md.
+4. No Warranty: THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.

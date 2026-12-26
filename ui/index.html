@@ -85,7 +85,7 @@
           </button>
           <button class="nav-pill" data-tab="gates" type="button">
             <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="var(--ico-emerald)" fill-opacity="0.24" stroke="var(--ico-emerald)"/><path d="m9 12 2 2 4-4" stroke="var(--ico-cyan)" stroke-width="2.2"/></svg>
-            <span data-i18n="nav_gates">Гейты и 43D</span>
+            <span data-i18n="nav_gates">Гейты и 50D</span>
             <span class="nav-badge" id="badgeLevel">Q0</span>
           </button>
           <button class="nav-pill" data-tab="library" type="button">
@@ -294,7 +294,7 @@
         <section class="tab-view" id="tabGates">
           <div class="section-toolbar">
             <div>
-              <h1 class="page-title" data-i18n="gates_title">Матрица 47 гейтов и оценка 43D</h1>
+              <h1 class="page-title" data-i18n="gates_title">Матрица 56 гейтов и оценка 50D</h1>
               <p class="page-sub" id="gatesSub"></p>
             </div>
           </div>
@@ -534,7 +534,7 @@
         <span class="sb-brand" id="sbBrand">STORM TRANSLATE GAMES AGENT 2.6.2</span>
         <span id="sbStateText" data-i18n="sb_ready">Готов</span>
       </div>
-      <div class="sb-center" id="sbSummary" data-i18n="sb_rules">Q16 / 47G / 3400</div>
+      <div class="sb-center" id="sbSummary" data-i18n="sb_rules">Q18 / 56G / 3560</div>
       <div class="sb-right tabular" id="sbTelemetry">Windows x64 | Rust + WebView2</div>
     </footer>
   </div>
@@ -551,7 +551,7 @@
   </div>
 
   <!-- Lightbox Modal -->
-  <div class="modal-backdrop hidden" id="lightboxModal">
+  <div class="modal-backdrop hidden" id="lightboxModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-head">
         <div>
@@ -592,7 +592,7 @@
   </div>
 
   <!-- Texture Canvas Editor Modal -->
-  <div class="modal-backdrop hidden" id="texEditorModal">
+  <div class="modal-backdrop hidden" id="texEditorModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-head">
         <h3 class="modal-title" id="texEdTitle">Texture Editor</h3>
@@ -636,7 +636,7 @@
   </div>
 
   <!-- Auto-Translate Modal -->
-  <div class="modal-backdrop hidden" id="translateModal">
+  <div class="modal-backdrop hidden" id="translateModal" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
         <div>
@@ -688,7 +688,7 @@
   </div>
 
   <!-- Relative Search Modal -->
-  <div class="modal-backdrop hidden" id="relSearchModal">
+  <div class="modal-backdrop hidden" id="relSearchModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <div>
@@ -707,7 +707,7 @@
   </div>
 
   <!-- Find & Replace Modal -->
-  <div class="modal-backdrop hidden" id="findReplModal">
+  <div class="modal-backdrop hidden" id="findReplModal" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
         <h3 class="modal-title" data-i18n="st_find_replace">Найти и заменить</h3>
@@ -733,7 +733,7 @@
   </div>
 
   <!-- Commit Modal -->
-  <div class="modal-backdrop hidden" id="commitModal">
+  <div class="modal-backdrop hidden" id="commitModal" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
         <h3 class="modal-title" data-i18n="st_commit_title">Сохранить контрольную точку</h3>
@@ -747,7 +747,7 @@
   </div>
 
   <!-- Manual Annotation Modal -->
-  <div class="modal-backdrop hidden" id="annotationModal">
+  <div class="modal-backdrop hidden" id="annotationModal" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
         <div>
@@ -767,7 +767,7 @@
   </div>
 
   <!-- Rule Detail Modal -->
-  <div class="modal-backdrop hidden" id="ruleModal">
+  <div class="modal-backdrop hidden" id="ruleModal" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
         <h3 class="modal-title" id="ruleModalTitle">STORM</h3>
@@ -780,7 +780,7 @@
   </div>
 
   <!-- Settings Modal (Resizable 4-tab STORM Standard) -->
-  <div class="modal-backdrop hidden" id="settingsModal">
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-settings" id="settingsModalCard">
       <div class="m-resize m-resize-n" data-resize="n"></div>
       <div class="m-resize m-resize-s" data-resize="s"></div>
@@ -863,13 +863,13 @@
               <div class="ap-body">
                 <div class="ap-sidebar">
                   <span class="ap-nav active"><span class="ap-nav-dot"></span><span data-i18n="nav_overview">Проверка</span></span>
-                  <span class="ap-nav"><span class="ap-nav-dot"></span><span data-i18n="nav_gates">Гейты и 43D</span></span>
+                  <span class="ap-nav"><span class="ap-nav-dot"></span><span data-i18n="nav_gates">Гейты и 50D</span></span>
                 </div>
                 <div class="ap-main">
                   <div class="ap-main-top">
                     <div>
                       <div class="ap-eyebrow" data-i18n="sb_stat_std">СТАНДАРТ</div>
-                      <div class="ap-timer tabular">Q16 Absolute</div>
+                      <div class="ap-timer tabular">Q18 Pinnacle</div>
                     </div>
                     <span class="ap-font-sample" id="previewFontSample">Century Gothic</span>
                   </div>
@@ -879,7 +879,7 @@
                       <span class="ap-btn-primary" data-i18n="prev_btn_apply">Применить</span>
                       <span class="ap-btn-ghost" data-i18n="prev_btn_more">Подробнее</span>
                     </div>
-                    <span class="ap-meta tabular" data-i18n="prev_sample">Q16 Absolute - 47 Гейтов / 43D</span>
+                    <span class="ap-meta tabular" data-i18n="prev_sample">Q18 Pinnacle - 56 Гейтов / 50D</span>
                   </div>
                 </div>
               </div>
@@ -958,7 +958,7 @@
                   <option value="Q9">Q9 Legend</option><option value="Q10">Q10 Ultra</option>
                   <option value="Q11">Q11 Apex</option><option value="Q12">Q12 Paragon</option>
                   <option value="Q13">Q13 Ultimate</option><option value="Q14">Q14 Sovereign</option>
-                  <option value="Q15">Q15 Immortal</option><option value="Q16">Q16 Absolute</option>
+                  <option value="Q15">Q15 Immortal</option><option value="Q16">Q16 Absolute</option><option value="Q17">Q17 Transcendent</option><option value="Q18">Q18 Pinnacle</option>
                 </select>
               </div>
               <div class="form-row">
@@ -1097,7 +1097,7 @@
             <div style="min-width:0">
               <div class="about-title"><span class="brand-storm">STORM</span> TRANSLATE GAMES AGENT</div>
               <div id="aboutVersion" class="about-ver tabular">2.6.2</div>
-              <div id="aboutDesc" class="about-desc" data-i18n="about_desc">Универсальный комбайн на Rust для аудита локализаций Q16 Absolute, разбора игр, CAT-перевода и обратной разработки.</div>
+              <div id="aboutDesc" class="about-desc" data-i18n="about_desc">Универсальный комбайн на Rust для аудита локализаций Q18 Pinnacle, разбора игр, CAT-перевода и обратной разработки.</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
                 <button id="btnCheckUpdatesAbout" class="btn-3d btn-primary btn-sm" type="button" data-i18n="btn_check_updates">Проверить обновления</button>
                 <button class="btn-3d btn-ghost btn-sm" type="button" data-open-url="https://stormgamesworld.ru/programs?repo=STORM_TRANSLATE_GAMES_AGENT">STORM GAMES WORLD</button>
@@ -1119,7 +1119,7 @@
   </div>
 
   <!-- Canonical 560px STORM Update Modal (Laws 9, 53, 56, 59, 63) -->
-  <div class="modal-backdrop hidden" id="updateModal">
+  <div class="modal-backdrop hidden" id="updateModal" role="dialog" aria-modal="true">
     <div class="modal-card storm-upd-modal">
       <div class="storm-upd-head">
         <div class="storm-upd-icon-box">
@@ -1176,7 +1176,7 @@
   </div>
 
   <!-- Canonical Exit Confirm Modal (Law 56) -->
-  <div class="modal-backdrop hidden" id="exitConfirmModal">
+  <div class="modal-backdrop hidden" id="exitConfirmModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm storm-exit-modal">
       <div class="storm-upd-head">
         <div class="storm-upd-icon-box err">
@@ -1198,7 +1198,7 @@
   </div>
 
   <!-- CAT Hub Modal (TM / Glossary / QA & Export) -->
-  <div class="modal-backdrop hidden" id="catHubModal">
+  <div class="modal-backdrop hidden" id="catHubModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-head">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
@@ -1265,7 +1265,7 @@
   </div>
 
   <!-- Live In-Game Dialogue Box & VWF Pixel-Width Simulator -->
-  <div class="modal-backdrop hidden" id="vwfPreviewModal">
+  <div class="modal-backdrop hidden" id="vwfPreviewModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-head">
         <div>
@@ -1303,7 +1303,7 @@
   </div>
 
   <!-- Build Diagnostics Modal -->
-  <div class="modal-backdrop hidden" id="buildDiagModal">
+  <div class="modal-backdrop hidden" id="buildDiagModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-head">
         <h3 class="modal-title" id="buildDiagTitle" data-i18n="bd_title">Диагностика сборки</h3>
@@ -1317,7 +1317,7 @@
   </div>
 
   <!-- Contact Sheet Modal -->
-  <div class="modal-backdrop hidden" id="sheetModal">
+  <div class="modal-backdrop hidden" id="sheetModal" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-head">
         <h3 class="modal-title" data-i18n="open_sheet">Сводный коллаж</h3>

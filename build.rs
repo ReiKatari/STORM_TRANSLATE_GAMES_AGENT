@@ -42,6 +42,9 @@ fn main() {
 </assembly>"#
         ));
         if let Err(e) = res.compile() {
+            if std::env::var("PROFILE").as_deref() == Ok("release") {
+                panic!("winres resource compilation failed in release profile: {e}");
+            }
             println!("cargo:warning=winres failed: {e}");
         }
     }

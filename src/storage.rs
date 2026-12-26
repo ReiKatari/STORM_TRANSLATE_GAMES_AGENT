@@ -282,9 +282,24 @@ pub fn detect_os_language() -> String {
     }
 }
 
-fn normalize_loaded_settings(mut s: AppSettings) -> (AppSettings, bool) {
+pub(crate) const API_KEY_SENTINEL: &str = "__DPAPI_STORED__";
+
+pub(crate) fn normalize_loaded_settings(mut s: AppSettings) -> (AppSettings, bool) {
     s.silent_bg = true;
     let mut needs_resave = false;
+    if s.schema_version < 2 {
+        if s.target_level.eq_ignore_ascii_case("Q16") {
+            s.target_level = "Q18".to_string();
+        }
+        if s.python_exe.trim().eq_ignore_ascii_case("python") {
+            s.python_exe = crate::models::detect_default_python_exe();
+        }
+        s.schema_version = 2;
+        needs_resave = true;
+    }
+    if s.translator_api_key == API_KEY_SENTINEL {
+        s.translator_api_key.clear();
+    }
     if s.language.trim().is_empty() {
         s.language = "auto".to_string();
     }
@@ -308,7 +323,8 @@ fn normalize_loaded_settings(mut s: AppSettings) -> (AppSettings, bool) {
             if let Ok(plain) = dpapi_decrypt_string(&s.translator_api_key) {
                 s.translator_api_key = plain;
             } else {
-                s.translator_api_key = String::new();
+                // Keep raw dpapi:... blob untouched so portable transfer across PCs does not wipe it
+                needs_resave = false;
             }
         } else {
             needs_resave = true;
@@ -358,6 +374,9 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
         let _ = fs::copy(&p, &bak);
     }
     let mut disk = settings.clone();
+    if disk.translator_api_key == API_KEY_SENTINEL {
+        disk.translator_api_key.clear();
+    }
     if !disk.translator_api_key.is_empty() && !disk.translator_api_key.starts_with(DPAPI_PREFIX) {
         disk.translator_api_key = dpapi_encrypt_string(&disk.translator_api_key)?;
     }

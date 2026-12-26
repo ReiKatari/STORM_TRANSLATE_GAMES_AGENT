@@ -1,0 +1,46 @@
+name: STORM Translate Games Agent CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows-build-and-test:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      STORM_QA_HIDDEN: "1"
+      STORM_QA_SILENT_BG: "1"
+      STORM_TEST_HEADLESS: "1"
+      SDL_AUDIODRIVER: "dummy"
+      RUSTC_WRAPPER: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Rust unit tests and JS syntax checks
+        shell: pwsh
+        run: |
+          node --check ui/app.js
+          node --check ui/i18n.js
+          cargo test --locked -j 4
+
+      - name: Build release binary and dev installer
+        shell: pwsh
+        run: |
+          python scripts/build_release.py --build-all --allow-unsigned-dev

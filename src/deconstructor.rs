@@ -2325,7 +2325,44 @@ fn probe_media_ffprobe(path: &Path) -> (f64, String, Option<String>) {
 pub fn parse_subtitles(path: &Path) -> Vec<SubtitleCue> {
     let Ok(txt) = read_text_bom_safe(path) else { return Vec::new() };
     let mut cues = Vec::new();
-    let normalized = txt.replace("\r\n", "\n");
+    let normalized = txt.replace("\r\n", "\n").replace('\r', "\n");
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "ass" | "ssa") || normalized.contains("[Events]") {
+        for line in normalized.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Dialogue:") {
+                let mut fields = rest.splitn(10, ',');
+                let _layer = fields.next();
+                let Some(st_s) = fields.next() else { continue };
+                let Some(en_s) = fields.next() else { continue };
+                for _ in 0..6 {
+                    let _ = fields.next();
+                }
+                let Some(raw_text) = fields.next() else { continue };
+                let Some(start_ms) = parse_timecode_ms(st_s.trim()) else { continue };
+                let Some(end_ms) = parse_timecode_ms(en_s.trim()) else { continue };
+                let text = raw_text.replace(r"\N", "\n").replace(r"\n", "\n").trim().to_string();
+                let mut cue = SubtitleCue {
+                    index: cues.len() + 1,
+                    start_ms,
+                    end_ms,
+                    original: text.clone(),
+                    translation: if text.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) { text } else { String::new() },
+                    cps: 0.0,
+                    warnings: Vec::new(),
+                };
+                validate_subtitle_cue(&mut cue);
+                cues.push(cue);
+            }
+        }
+        if !cues.is_empty() {
+            return cues;
+        }
+    }
     for block in normalized.split("\n\n") {
         let lines: Vec<&str> = block.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
         let Some(tc_idx) = lines.iter().position(|l| l.contains("-->")) else { continue };
@@ -2372,17 +2409,17 @@ pub fn validate_subtitle_cue(cue: &mut SubtitleCue) {
 }
 
 fn parse_timecode_ms(tc: &str) -> Option<u64> {
-    let clean = tc.replace(',', ".");
+    let clean = tc.trim().replace(',', ".");
     let parts: Vec<&str> = clean.split(':').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let h = parts[0].parse::<u64>().ok()?;
-    let m = parts[1].parse::<u64>().ok()?;
-    let (sec_s, ms_s) = parts[2].split_once('.').unwrap_or((parts[2], "0"));
+    let (h, m, sec_part) = match parts.len() {
+        3 => (parts[0].parse::<u64>().ok()?, parts[1].parse::<u64>().ok()?, parts[2]),
+        2 => (0u64, parts[0].parse::<u64>().ok()?, parts[1]),
+        _ => return None,
+    };
+    let (sec_s, ms_s) = sec_part.split_once('.').unwrap_or((sec_part, "0"));
     let s = sec_s.parse::<u64>().ok()?;
-    let ms = ms_s.chars().take(3).collect::<String>();
-    let ms_pad = format!("{ms:0<3}").parse::<u64>().ok()?;
+    let ms_digits: String = ms_s.chars().take(3).filter(|c| c.is_ascii_digit()).collect();
+    let ms_pad = format!("{ms_digits:0<3}").parse::<u64>().ok()?;
     Some((h * 3600 + m * 60 + s) * 1000 + ms_pad)
 }
 
@@ -2725,15 +2762,60 @@ pub fn recalc_rom_checksums(ext: &str, bytes: &mut [u8]) -> bool {
             true
         }
         "gen" | "md" | "smd" if bytes.len() > 0x200 => {
-            let mut sum: u16 = 0;
-            let mut i = 0x200usize;
-            while i + 1 < bytes.len() {
-                sum = sum.wrapping_add(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
-                i += 2;
+            let is_interleaved = ext.eq_ignore_ascii_case("smd")
+                && bytes.len() > 512 + 0x200
+                && bytes.len() % 16384 == 512
+                && bytes[8] == 0xAA
+                && bytes[9] == 0xBB;
+            if is_interleaved {
+                let hdr = bytes[..512].to_vec();
+                if let Some(mut flat) = rom_engines::deinterleave_smd(bytes) {
+                    if flat.len() > 0x200 {
+                        let mut sum: u16 = 0;
+                        let mut i = 0x200usize;
+                        while i + 1 < flat.len() {
+                            sum = sum.wrapping_add(u16::from_be_bytes([flat[i], flat[i + 1]]));
+                            i += 2;
+                        }
+                        let be = sum.to_be_bytes();
+                        flat[0x18E] = be[0];
+                        flat[0x18F] = be[1];
+                        let reinterleaved = rom_engines::interleave_smd(&flat, &hdr);
+                        if reinterleaved.len() == bytes.len() {
+                            bytes.copy_from_slice(&reinterleaved);
+                            return true;
+                        }
+                    }
+                }
+                false
+            } else {
+                let mut sum: u16 = 0;
+                let mut i = 0x200usize;
+                while i + 1 < bytes.len() {
+                    sum = sum.wrapping_add(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+                    i += 2;
+                }
+                let be = sum.to_be_bytes();
+                bytes[0x18E] = be[0];
+                bytes[0x18F] = be[1];
+                true
             }
-            let be = sum.to_be_bytes();
-            bytes[0x18E] = be[0];
-            bytes[0x18F] = be[1];
+        }
+        "nds" if bytes.len() >= 0x160 => {
+            let mut crc: u16 = 0xFFFF;
+            for &b in &bytes[0..0x15E] {
+                crc ^= b as u16;
+                for _ in 0..8 {
+                    if crc & 1 != 0 {
+                        crc = (crc >> 1) ^ 0xA001;
+                    } else {
+                        crc >>= 1;
+                    }
+                }
+            }
+            let le = crc.to_le_bytes();
+            bytes[0x15E] = le[0];
+            bytes[0x15F] = le[1];
             true
         }
         "sfc" | "smc" => {
@@ -3404,7 +3486,7 @@ fn build_patched_zip_archive(
     warnings: &mut Vec<String>,
     skipped_details: &mut Vec<BuildSkipDetail>,
 ) -> Result<(usize, usize, usize, usize, usize, bool), String> {
-    use std::io::{BufWriter, Read, Write};
+    use std::io::{BufWriter, Write};
     let file_sz = fs::metadata(source_path).map(|m| m.len()).unwrap_or(0);
     let is_large = file_sz > 2_000_000_000;
 
@@ -3447,9 +3529,13 @@ fn build_patched_zip_archive(
             warnings.push(format!("Пропущен крупный файл внутри архива (> 64 МБ): {norm_name}"));
             continue;
         }
-        let mut orig_b = Vec::with_capacity(en.size() as usize);
-        if en.read_to_end(&mut orig_b).is_err() {
-            warnings.push(format!("Не удалось распаковать {norm_name} из архива."));
+        const MAX_ZIP_ENTRY: u64 = 64 * 1024 * 1024;
+        let mut orig_b = Vec::with_capacity((en.size().min(MAX_ZIP_ENTRY)) as usize);
+        let mut limited = std::io::Read::take(&mut en, MAX_ZIP_ENTRY + 1);
+        if std::io::Read::read_to_end(&mut limited, &mut orig_b).is_err()
+            || (orig_b.len() as u64) > MAX_ZIP_ENTRY
+        {
+            warnings.push(format!("Пропущен небезопасный/слишком крупный файл архива (> 64 МБ): {norm_name}"));
             continue;
         }
         drop(en);
@@ -3873,8 +3959,22 @@ pub fn build_patched_copy(
             }
         }
         for (rel, ft) in by_file {
-            let src_file = source_path.join(&rel);
-            let dst_file = final_output.join(&rel);
+            let rel_path = Path::new(&rel);
+            let rel_safe = !rel_path.is_absolute()
+                && !rel_path.components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                    )
+                });
+            if !rel_safe {
+                warnings.push(format!("Заблокирован небезопасный относительный путь при сборке: {rel}"));
+                continue;
+            }
+            let src_file = source_path.join(rel_path);
+            let dst_file = final_output.join(rel_path);
             if let Some(p) = dst_file.parent() { let _ = fs::create_dir_all(p); }
             if src_file.is_file() {
                 if let Ok(orig_b) = fs::read(&src_file) {
@@ -3895,7 +3995,10 @@ pub fn build_patched_copy(
                 .iter()
                 .filter_map(|e| text_overrides.get(&e.id).map(|t| serde_json::json!({"location": e.location, "original": e.original, "translation": t})))
                 .collect::<Vec<_>>();
-            patched_texts += manifest.len();
+            warnings.push(format!(
+                "Файл {rel} не удалось пропатчить бинарно - сохранен манифест .storm_patch.json ({} записей).",
+                manifest.len()
+            ));
             let _ = fs::write(
                 dst_file.with_extension("storm_patch.json"),
                 serde_json::to_string_pretty(&manifest).unwrap_or_default(),
@@ -5138,11 +5241,14 @@ fn extract_and_analyze_archive(
                     if tier == 2 && textures.len() >= 24 {
                         continue;
                     }
-                    let Ok(mut entry) = zip.by_index(idx) else { continue };
+                    const MAX_ARCHIVE_ENTRY: u64 = 64 * 1024 * 1024;
+                    let Ok(entry) = zip.by_index(idx) else { continue };
                     let safe = sanitize_archive_filename(&name);
                     let dest = unpack_dir.join(&safe);
                     if let Ok(mut out_f) = fs::File::create(&dest) {
-                        if std::io::copy(&mut entry, &mut out_f).is_ok() {
+                        let mut limited = std::io::Read::take(entry, MAX_ARCHIVE_ENTRY + 1);
+                        let copied = std::io::copy(&mut limited, &mut out_f);
+                        if matches!(copied, Ok(n) if n <= MAX_ARCHIVE_ENTRY) {
                             drop(out_f);
                             extracted += 1;
                             analyze_unpacked_file(
@@ -5767,5 +5873,37 @@ intimidating effect of these spells.\n\
         assert!(!diff.archive_changes.iter().any(|c| c.path == "albion/cd/track01.bin"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+
+#[cfg(test)]
+mod council_subtitle_and_header_tests {
+    use super::*;
+
+    #[test]
+    fn parse_subtitles_supports_ass_and_vtt_short_timecodes() {
+        let tmp = std::env::temp_dir().join(format!("stga_sub_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let ass = tmp.join("cutscene.ass");
+        let _ = std::fs::write(
+            &ass,
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.50,0:00:04.00,Default,,0,0,0,,Hello\\NWorld\n",
+        );
+        let cues = parse_subtitles(&ass);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].start_ms, 1500);
+        assert_eq!(cues[0].end_ms, 4000);
+
+        let vtt = tmp.join("intro.vtt");
+        let _ = std::fs::write(&vtt, "WEBVTT\n\n01:02.500 --> 01:05.250\nWelcome hero\n");
+        let vcues = parse_subtitles(&vtt);
+        assert_eq!(vcues.len(), 1);
+        assert_eq!(vcues[0].start_ms, 62500);
+        assert_eq!(vcues[0].end_ms, 65250);
+
+        assert!(!rom_engines::protected_header_ranges("nes", 32784).is_empty());
+        assert!(!rom_engines::protected_header_ranges("gba", 4096).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
