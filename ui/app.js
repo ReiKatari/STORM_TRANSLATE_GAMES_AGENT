@@ -2091,7 +2091,17 @@
   // Rust callbacks
   window.__stormPushState = (payload) => { appState = payload; renderState(); };
   window.__stormToast = (data) => { if (data && data.text) showToast(data.kind, data.text); };
-  window.__stormDragOverlay = (active) => document.getElementById("dragOverlay").classList.toggle("hidden", !active);
+  window.__stormDragOverlay = (active) => {
+    const ov = document.getElementById("dragOverlay");
+    if (ov) ov.classList.toggle("hidden", !active);
+  };
+  // Law 71 (G-DRAG-DROP-LIVE): block default WebView2 browser file navigation on dragover/drop;
+  // actual filesystem paths are delivered via native Rust wry IDropTarget / WM_DROPFILES bridge.
+  window.addEventListener("dragover", (e) => { e.preventDefault(); });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    window.__stormDragOverlay(false);
+  });
   window.__stormRulesResult = (hits) => {
     const wrap = document.getElementById("rulesResults");
     wrap.innerHTML = (hits && hits.length) ? hits.map((h) => `<div class="rule-hit"><div class="rule-hit-title">${esc(h.title)}</div><div class="rule-hit-body">${esc(h.snippet)}</div></div>`).join("") : `<div class="empty-state">${esc(tr("empty_issues"))}</div>`;

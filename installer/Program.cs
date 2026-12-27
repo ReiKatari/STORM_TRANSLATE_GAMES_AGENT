@@ -1296,7 +1296,7 @@ namespace StormTranslateGamesAgent.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM TRANSLATE GAMES AGENT";
-        private const string AppVersion = "2.8.0";
+        private const string AppVersion = "2.8.1";
         private const string LegacyUninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT";
         private const string AppFolderName = "STORM TRANSLATE GAMES AGENT";
         private const string ExeName = "STORM TRANSLATE GAMES AGENT.exe";
@@ -1385,6 +1385,178 @@ namespace StormTranslateGamesAgent.Installer
         private const uint WM_COPYGLOBALDATA = 0x0049;
         private const int SHCNE_ASSOCCHANGED = 0x08000000;
         private const int SHCNF_IDLIST = 0x0000;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetShellWindow();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LookupPrivilegeValueW(string? lpSystemName, string lpName, out LUID lpLuid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AdjustTokenPrivileges(
+            IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState,
+            uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DuplicateTokenEx(
+            IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes,
+            int ImpersonationLevel, int TokenType, out IntPtr phNewToken);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateProcessWithTokenW(
+            IntPtr hToken, uint dwLogonFlags, string? lpApplicationName, string? lpCommandLine,
+            uint dwCreationFlags, IntPtr lpEnvironment, string? lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LUID { public uint LowPart; public int HighPart; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TOKEN_PRIVILEGES
+        {
+            public uint PrivilegeCount;
+            public LUID Luid;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public int cb;
+            public string? lpReserved;
+            public string? lpDesktop;
+            public string? lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2;
+            public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess, hThread;
+            public uint dwProcessId, dwThreadId;
+        }
+
+        /// <summary>
+        /// Law 71 (G-UNIVERSAL-DRAG-DROP): Launch the installed application de-elevated
+        /// (Medium Integrity via Explorer shell token) so OLE Drag-and-Drop, WebView2,
+        /// and mapped user drives work immediately without UIPI blocking.
+        /// </summary>
+        internal static void LaunchAppDeElevated(string exePath, string workingDir)
+        {
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) return;
+
+            // Tier 1: Duplicate Explorer shell token + CreateProcessWithTokenW (preserves workingDir, zero flash)
+            IntPtr hCurToken = IntPtr.Zero;
+            IntPtr hShellProc = IntPtr.Zero;
+            IntPtr hShellToken = IntPtr.Zero;
+            IntPtr hPrimaryToken = IntPtr.Zero;
+            try
+            {
+                const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+                const uint TOKEN_QUERY = 0x0008;
+                const uint TOKEN_DUPLICATE = 0x0002;
+                const uint TOKEN_ASSIGN_PRIMARY = 0x0001;
+                const uint TOKEN_ADJUST_DEFAULT = 0x0080;
+                const uint TOKEN_ADJUST_SESSIONID = 0x0100;
+                const uint PROCESS_QUERY_INFORMATION = 0x0400;
+                const uint SE_PRIVILEGE_ENABLED = 0x00000002;
+                const uint LOGON_WITH_PROFILE = 0x00000001;
+
+                if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hCurToken))
+                {
+                    if (LookupPrivilegeValueW(null, "SeIncreaseQuotaPrivilege", out var luid))
+                    {
+                        var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = SE_PRIVILEGE_ENABLED };
+                        AdjustTokenPrivileges(hCurToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+
+                IntPtr shellWnd = GetShellWindow();
+                if (shellWnd != IntPtr.Zero)
+                {
+                    GetWindowThreadProcessId(shellWnd, out uint shellPid);
+                    if (shellPid != 0)
+                    {
+                        hShellProc = OpenProcess(PROCESS_QUERY_INFORMATION, false, shellPid);
+                        if (hShellProc != IntPtr.Zero && OpenProcessToken(hShellProc, TOKEN_DUPLICATE, out hShellToken))
+                        {
+                            uint desiredAccess = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY
+                                               | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+                            if (DuplicateTokenEx(hShellToken, desiredAccess, IntPtr.Zero, 2, 1, out hPrimaryToken))
+                            {
+                                var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>() };
+                                if (CreateProcessWithTokenW(
+                                        hPrimaryToken, LOGON_WITH_PROFILE, exePath, null, 0,
+                                        IntPtr.Zero, string.IsNullOrWhiteSpace(workingDir) ? Path.GetDirectoryName(exePath) : workingDir,
+                                        ref si, out var pi))
+                                {
+                                    if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                                    if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (hPrimaryToken != IntPtr.Zero) CloseHandle(hPrimaryToken);
+                if (hShellToken != IntPtr.Zero) CloseHandle(hShellToken);
+                if (hShellProc != IntPtr.Zero) CloseHandle(hShellProc);
+                if (hCurToken != IntPtr.Zero) CloseHandle(hCurToken);
+            }
+
+            // Tier 2: Delegate through Medium-Integrity explorer.exe (works even if seclogon service is disabled)
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"\"{exePath}\"",
+                    UseShellExecute = true
+                });
+                return;
+            }
+            catch { }
+
+            // Tier 3: Final safety net
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    WorkingDirectory = workingDir,
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+        }
+
 
         private static LangPack[] BuildLanguages() => new[]
         {
@@ -2680,7 +2852,7 @@ namespace StormTranslateGamesAgent.Installer
 
                 if (chkRunAfter.Checked && File.Exists(targetExe))
                 {
-                    Process.Start(new ProcessStartInfo { FileName = targetExe, WorkingDirectory = targetDir, UseShellExecute = true });
+                    LaunchAppDeElevated(targetExe, targetDir);
                     await Task.Delay(350);
                     this.Close();
                 }
@@ -3080,7 +3252,7 @@ namespace StormTranslateGamesAgent.Installer
                     string exePath = Path.Combine(target, "STORM TRANSLATE GAMES AGENT.exe");
                     if (File.Exists(exePath))
                     {
-                        try { Process.Start(new ProcessStartInfo { FileName = exePath, WorkingDirectory = target, UseShellExecute = true }); } catch { }
+                        InstallerForm.LaunchAppDeElevated(exePath, target);
                     }
                 }
                 return;

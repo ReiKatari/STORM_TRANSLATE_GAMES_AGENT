@@ -3,6 +3,7 @@
 mod beyond_rules;
 mod cat_engine;
 mod deconstructor;
+mod dnd;
 mod embedded_fonts;
 mod emulator_bridge;
 mod exporter;
@@ -49,10 +50,10 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, EnumWindows, FindWindowW,
+    AllowSetForegroundWindow, EnumWindows, FindWindowW,
     GetWindowTextW, IsIconic, IsWindowVisible, MessageBoxW, PostMessageW, SendMessageTimeoutW,
     SetForegroundWindow, SetProcessDPIAware, ShowWindow, ASFW_ANY, MB_ICONERROR, MB_OK,
-    MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_COPYDATA,
+    SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_COPYDATA,
 };
 use wry::http::{header::CONTENT_TYPE, Response};
 use wry::{DragDropEvent, WebContext, WebViewBuilder};
@@ -76,8 +77,6 @@ const UI_STYLES_CSS: &str = include_str!("../ui/styles.css");
 const UI_I18N_JS: &str = include_str!("../ui/i18n.js");
 const UI_UNIFORM_GRID_JS: &str = include_str!("../ui/storm_uniform_icon_grid.js");
 const UI_APP_JS: &str = include_str!("../ui/app.js");
-
-const WM_DROPFILES_MSG: u32 = 0x0233;
 
 type MediaMap = Arc<Mutex<HashMap<String, PathBuf>>>;
 
@@ -3210,7 +3209,7 @@ fn main() {
     unsafe {
         let dark: i32 = if settings.theme == "day" { 0 } else { 1 };
         let _ = DwmSetWindowAttribute(win_hwnd as HWND, 20, &dark as *const i32 as *const _, std::mem::size_of::<i32>() as u32);
-        let _ = ChangeWindowMessageFilterEx(win_hwnd as HWND, WM_DROPFILES_MSG, MSGFLT_ALLOW, ptr::null_mut());
+        dnd::allow_uipi_drag_drop_messages(win_hwnd as HWND);
     }
 
     let taskbar_ctrl = taskbar::TaskbarController::new();
@@ -3289,7 +3288,8 @@ fn main() {
             DragDropEvent::Leave => { let _ = dnd_ctrl.proxy.send_event(UserEvent::DragOverlay(false)); true }
             DragDropEvent::Drop { paths, .. } => {
                 let _ = dnd_ctrl.proxy.send_event(UserEvent::DragOverlay(false));
-                if !paths.is_empty() { let _ = dnd_ctrl.proxy.send_event(UserEvent::DroppedPaths(paths)); }
+                let clean = dnd::normalize_dropped_paths(paths);
+                if !clean.is_empty() { let _ = dnd_ctrl.proxy.send_event(UserEvent::DroppedPaths(clean)); }
                 true
             }
             _ => false,
@@ -3310,17 +3310,25 @@ fn main() {
             std::process::exit(1);
         });
 
+    // Law 22 & Law 71: enable universal dual-path Drag-and-Drop (OLE IDropTarget + elevated WM_DROPFILES)
+    dnd::sync_universal_drag_drop(win_hwnd as HWND, &proxy);
+
     let show_proxy = proxy.clone();
     let auto_upd = settings.auto_check_updates;
     rt.spawn(async move {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let _ = show_proxy.send_event(UserEvent::ShowMain);
+        let _ = show_proxy.send_event(UserEvent::SyncDragDrop);
         if !launch_paths.is_empty() {
             tokio::time::sleep(Duration::from_millis(180)).await;
             let _ = show_proxy.send_event(UserEvent::DroppedPaths(launch_paths));
         }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let _ = show_proxy.send_event(UserEvent::SyncDragDrop);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let _ = show_proxy.send_event(UserEvent::SyncDragDrop);
         if auto_upd {
-            tokio::time::sleep(Duration::from_millis(1800)).await;
+            tokio::time::sleep(Duration::from_millis(450)).await;
             let _ = show_proxy.send_event(UserEvent::CheckUpdates(false));
         }
     });
@@ -3344,6 +3352,22 @@ fn main() {
                 let _ = webview.evaluate_script(&format!(
                     "window.__stormWindowState && window.__stormWindowState({{\"maximized\":{is_max}}});"
                 ));
+            }
+            Event::WindowEvent { event: WindowEvent::Focused(true), .. } => {
+                dnd::sync_universal_drag_drop(win_hwnd as HWND, &proxy);
+            }
+            Event::WindowEvent { event: WindowEvent::HoveredFile(_), .. } => {
+                let _ = webview.evaluate_script("window.__stormDragOverlay && window.__stormDragOverlay(true);");
+            }
+            Event::WindowEvent { event: WindowEvent::HoveredFileCancelled, .. } => {
+                let _ = webview.evaluate_script("window.__stormDragOverlay && window.__stormDragOverlay(false);");
+            }
+            Event::WindowEvent { event: WindowEvent::DroppedFile(path), .. } => {
+                let _ = webview.evaluate_script("window.__stormDragOverlay && window.__stormDragOverlay(false);");
+                let clean = dnd::normalize_dropped_paths(vec![path]);
+                if !clean.is_empty() {
+                    let _ = proxy.send_event(UserEvent::DroppedPaths(clean));
+                }
             }
             Event::UserEvent(ev) => match ev {
                 UserEvent::ShowMain => {
@@ -3375,12 +3399,18 @@ fn main() {
                     let _ = webview.evaluate_script(&format!("window.__stormDragOverlay && window.__stormDragOverlay({active});"));
                 }
                 UserEvent::DroppedPaths(paths) => {
-                    let studio_mode = ctrl.lock_state().settings.app_mode == "studio";
-                    if studio_mode {
-                        ctrl.start_studio_open_paths(paths);
-                    } else {
-                        ctrl.start_audit_paths(paths);
+                    let clean = dnd::normalize_dropped_paths(paths);
+                    if !clean.is_empty() {
+                        let studio_mode = ctrl.lock_state().settings.app_mode == "studio";
+                        if studio_mode {
+                            ctrl.start_studio_open_paths(clean);
+                        } else {
+                            ctrl.start_audit_paths(clean);
+                        }
                     }
+                }
+                UserEvent::SyncDragDrop => {
+                    dnd::sync_universal_drag_drop(win_hwnd as HWND, &proxy);
                 }
                 UserEvent::PushState => {
                     let payload = ctrl.build_payload();

@@ -1145,6 +1145,7 @@ pub enum UserEvent {
     TriggerRerun,
     DragOverlay(bool),
     DroppedPaths(Vec<std::path::PathBuf>),
+    SyncDragDrop,
     PushState,
     EvalJs(String),
     UpdateTrayTheme,
