@@ -160,6 +160,18 @@ impl TranslationMemory {
         }
     }
 
+    pub fn exact_match_for_lang(&self, source: &str, target_lang: &str) -> Option<String> {
+        let key = normalize_tm_key(source);
+        if key.is_empty() {
+            return None;
+        }
+        let tl = target_lang.trim().to_ascii_lowercase();
+        self.entries
+            .iter()
+            .find(|e| normalize_tm_key(&e.source) == key && (tl.is_empty() || e.target_lang.eq_ignore_ascii_case(&tl)))
+            .map(|e| e.target.clone())
+    }
+
     pub fn exact_match(&self, source: &str) -> Option<String> {
         let key = normalize_tm_key(source);
         if key.is_empty() {
@@ -1067,5 +1079,8 @@ mod council_cat_tests {
         let mut tm = TranslationMemory::default();
         tm.record("New Game", "Новая игра", "en", "ru", "Demo", "MENU");
         assert_eq!(tm.exact_match("  new   game "), Some("Новая игра".to_string()));
+        tm.record("New Game", "Neues Spiel", "en", "de", "Demo", "MENU");
+        assert_eq!(tm.exact_match_for_lang("New Game", "ru"), Some("Новая игра".to_string()));
+        assert_eq!(tm.exact_match_for_lang("New Game", "de"), Some("Neues Spiel".to_string()));
     }
 }

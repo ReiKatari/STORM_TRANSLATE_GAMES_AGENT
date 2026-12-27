@@ -87,9 +87,8 @@ def sign_binary(target: pathlib.Path, allow_unsigned: bool = False) -> None:
     ]
     res = run_bg(cmd_tsa, check=False)
     if res.returncode != 0:
-        print("WARN: RFC 3161 TSA unreachable, retrying Authenticode sign without TSA...")
-        run_bg([str(signtool), "sign", "/sha1", EXPECTED_THUMB, "/fd", "SHA256", str(target)], check=True)
-    print(f"SIGNED: {target.name} ({EXPECTED_SUBJ})")
+        raise RuntimeError(f"RFC 3161 TSA signing failed for {target.name} (rc={res.returncode}); release requires TSA_OK")
+    print(f"SIGNED (TSA_OK): {target.name} ({EXPECTED_SUBJ})")
 
 
 def sha256_of(path: pathlib.Path) -> str:
@@ -110,6 +109,9 @@ def verify_static_and_tests(version: str, check_artifacts: bool = False, allow_u
         errs.append(f"Installer.csproj <Version> != {version}")
     if f'AppVersion = "{version}"' not in prog_cs:
         errs.append(f"installer/Program.cs AppVersion != {version}")
+    app_manifest = (ROOT / "installer" / "app.manifest").read_text(encoding="utf-8")
+    if f'version="{version}.0"' not in app_manifest:
+        errs.append(f"installer/app.manifest version != {version}.0")
 
     # 2. Zero forbidden dashes in tracked sources/docs/scripts
     scan_paths = (
@@ -136,7 +138,7 @@ def verify_static_and_tests(version: str, check_artifacts: bool = False, allow_u
 
     # 4. Node JS syntax check
     if shutil.which("node"):
-        for js_name in ("app.js", "i18n.js"):
+        for js_name in ("app.js", "i18n.js", "storm_uniform_icon_grid.js"):
             r = run_bg(["node", "--check", str(ROOT / "ui" / js_name)], check=False)
             if r.returncode != 0:
                 errs.append(f"JS syntax error in ui/{js_name}")
@@ -171,8 +173,8 @@ def verify_static_and_tests(version: str, check_artifacts: bool = False, allow_u
                 creationflags=CREATE_NO_WINDOW,
             ).strip()
             print(f"AUTHENTICODE: {out}")
-            if not out.startswith(f"Valid|{EXPECTED_SUBJ}|{EXPECTED_THUMB}|"):
-                errs.append(f"Setup.exe Authenticode mismatch: {out}")
+            if not out.startswith(f"Valid|{EXPECTED_SUBJ}|{EXPECTED_THUMB}|TSA_OK"):
+                errs.append(f"Setup.exe Authenticode/TSA mismatch: {out}")
         if setup.is_file():
             # Inspect embedded payload bytes directly (zero UAC elevation required)
             raw_setup = setup.read_bytes()
@@ -209,17 +211,31 @@ def build_all(version: str, allow_unsigned: bool = False) -> None:
         shutil.copy2(exe_src, staged_exe)
         sign_binary(staged_exe, allow_unsigned=allow_unsigned)
 
-        # Pack installer/Payload.zip
+        def add_det(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
+            zi = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o100644 << 16
+            zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+
+        exe_bytes = staged_exe.read_bytes()
+        lic_bytes = (ROOT / "LICENSE").read_bytes()
+        tp_bytes = (ROOT / "THIRD_PARTY_LICENSES.md").read_bytes()
+
+        # Pack deterministic installer/Payload.zip (includes LICENSE & THIRD_PARTY_LICENSES.md)
         payload_zip = ROOT / "installer" / "Payload.zip"
         with zipfile.ZipFile(payload_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            zf.write(staged_exe, "STORM TRANSLATE GAMES AGENT.exe")
+            add_det(zf, "STORM TRANSLATE GAMES AGENT.exe", exe_bytes)
+            add_det(zf, "LICENSE", lic_bytes)
+            add_det(zf, "THIRD_PARTY_LICENSES.md", tp_bytes)
         print(f"PACKED: installer/Payload.zip ({payload_zip.stat().st_size:,} B)")
 
-        # Pack Portable.zip
+        # Pack deterministic Portable.zip (includes LICENSE & THIRD_PARTY_LICENSES.md)
         portable_zip = files_dir / f"STORM_TRANSLATE_GAMES_AGENT_{version}_Portable.zip"
         with zipfile.ZipFile(portable_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            zf.write(staged_exe, "STORM TRANSLATE GAMES AGENT.exe")
-            zf.writestr(".portable", "")
+            add_det(zf, "STORM TRANSLATE GAMES AGENT.exe", exe_bytes)
+            add_det(zf, "LICENSE", lic_bytes)
+            add_det(zf, "THIRD_PARTY_LICENSES.md", tp_bytes)
+            add_det(zf, ".portable", b"")
         print(f"PACKED: {portable_zip.name} ({portable_zip.stat().st_size:,} B, sha256={sha256_of(portable_zip)})")
 
         # Publish StormInstaller (.NET WinForms)
@@ -243,7 +259,12 @@ def build_all(version: str, allow_unsigned: bool = False) -> None:
         dest_setup = files_dir / built_setup.name
         shutil.copy2(built_setup, dest_setup)
         sign_binary(dest_setup, allow_unsigned=allow_unsigned)
-        print(f"PACKED: {dest_setup.name} ({dest_setup.stat().st_size:,} B, sha256={sha256_of(dest_setup)})")
+        setup_sha = sha256_of(dest_setup)
+        port_sha = sha256_of(portable_zip)
+        print(f"PACKED: {dest_setup.name} ({dest_setup.stat().st_size:,} B, sha256={setup_sha})")
+        sums = f"{setup_sha}  {dest_setup.name}\n{port_sha}  {portable_zip.name}\n"
+        (files_dir / "SHA256SUMS.txt").write_text(sums, encoding="utf-8")
+        print(f"WROTE: Files/SHA256SUMS.txt")
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
 

@@ -71,7 +71,7 @@ pub fn assign_pid_to_kill_on_close_job(pid: u32) {
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+    use windows_sys::Win32::System::Threading::{OpenProcess, SetProcessAffinityMask, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
     use windows_sys::Win32::Foundation::CloseHandle;
 
     static JOB_HANDLE: OnceLock<usize> = OnceLock::new();
@@ -98,9 +98,18 @@ pub fn assign_pid_to_kill_on_close_job(pid: u32) {
         return;
     }
     unsafe {
-        let proc_h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+        let proc_h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_SET_INFORMATION, 0, pid);
         if !proc_h.is_null() {
             let _ = AssignProcessToJobObject(job as windows_sys::Win32::Foundation::HANDLE, proc_h);
+            // Rule #4: leave >=1 full CPU core free for foreground responsiveness
+            let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+            if cpus >= 2 {
+                let capped = (cpus - 1).min(usize::BITS as usize - 1);
+                let mask: usize = (1usize << capped) - 1;
+                if mask > 0 {
+                    let _ = SetProcessAffinityMask(proc_h, mask);
+                }
+            }
             CloseHandle(proc_h);
         }
     }
@@ -755,7 +764,12 @@ fn parse_auxiliary_report_json(
             .and_then(|arr| bbox_from_json_array(arr))
             .or_else(|| guess_bbox_from_text(&where_loc, bbox_hints));
 
-        let category = find_gate_meta(gate)
+        let eff_gate = it
+            .get("gate")
+            .and_then(|x| x.as_str())
+            .filter(|g| find_gate_meta(g).is_some())
+            .unwrap_or(gate);
+        let category = find_gate_meta(eff_gate)
             .map(|g| g.name_ru.to_string())
             .unwrap_or_else(|| tool.to_string());
 
@@ -770,7 +784,7 @@ fn parse_auxiliary_report_json(
             } else {
                 82
             },
-            gate: gate.to_string(),
+            gate: eff_gate.to_string(),
             rule,
             category,
             where_loc,

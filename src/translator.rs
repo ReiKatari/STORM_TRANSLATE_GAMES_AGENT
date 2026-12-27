@@ -156,7 +156,7 @@ pub fn resolve_engine(settings: &AppSettings) -> ResolvedEngine {
             provider: "local_llm".to_string(),
             label: "Local LLM (Ollama/LM Studio)".to_string(),
             model: if cfg_model.is_empty() { "qwen2.5:14b".to_string() } else { cfg_model },
-            api_key: cfg_key,
+            api_key: if cfg_key.starts_with("dpapi:") { String::new() } else { cfg_key },
             endpoint: if cfg_ep.is_empty() { "http://127.0.0.1:11434/v1/chat/completions".to_string() } else { cfg_ep },
             is_fallback_free: false,
         },
@@ -489,6 +489,15 @@ fn winhttp_request(
     };
 
     let pu = parse_url(url)?;
+    let has_auth_hdr = headers.iter().any(|(k, _)| {
+        k.eq_ignore_ascii_case("authorization")
+            || k.eq_ignore_ascii_case("x-api-key")
+            || k.eq_ignore_ascii_case("x-goog-api-key")
+    });
+    let is_loopback = matches!(pu.host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]");
+    if !pu.https && has_auth_hdr && !is_loopback {
+        return Err("Refusing to send API credentials over unencrypted HTTP to a non-local host".to_string());
+    }
     let agent = to_wide(&format!("STORM-TG-AGENT/{}", env!("CARGO_PKG_VERSION")));
     let host_w = to_wide(&pu.host);
     let method_w = to_wide(method);
@@ -880,7 +889,7 @@ where
     let mut tm_hits = 0usize;
     for it in items {
         if settings.translator_use_tm {
-            if let Some(hit) = tm.and_then(|t| t.exact_match(&it.original)) {
+            if let Some(hit) = tm.and_then(|t| t.exact_match_for_lang(&it.original, &settings.translator_target_lang)) {
                 let clean = sanitize_translation(&it.original, &hit);
                 if !clean.is_empty() {
                     updates.push((it.id.clone(), clean));

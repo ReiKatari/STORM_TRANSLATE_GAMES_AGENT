@@ -14,6 +14,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, HFONT, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
+use std::path::PathBuf;
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
@@ -28,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, CW_USEDEFAULT, GWLP_USERDATA, HICON, HWND_TOPMOST, IDC_ARROW, IMAGE_ICON,
     LR_DEFAULTSIZE, LR_SHARED, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
     WNDCLASSW, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -41,6 +43,7 @@ const WM_TRAY_ICON: u32 = WM_APP + 52;
 const WM_UPDATE_TOOLTIP: u32 = WM_APP + 53;
 const WM_EXIT_TRAY_THREAD: u32 = WM_APP + 54;
 pub const WM_RESTORE_MAIN: u32 = WM_APP + 55;
+pub const WM_COPYDATA_MAGIC: usize = 0x5354_4741;
 pub const TRAY_HOST_CLASS: &str = "STORM_TGA_TRAY_HOST_V1";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -624,6 +627,31 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_RESTORE_MAIN => {
             ShowWindow(ctx.menu_hwnd, SW_HIDE);
             let _ = ctx.proxy.send_event(UserEvent::ShowMain);
+            0
+        }
+        WM_COPYDATA => {
+            let cds = lparam as *const COPYDATASTRUCT;
+            if !cds.is_null() {
+                let data = &*cds;
+                if data.dwData == WM_COPYDATA_MAGIC && !data.lpData.is_null() && data.cbData > 0 && data.cbData <= 65_536 {
+                    let bytes = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize);
+                    if let Ok(text) = std::str::from_utf8(bytes) {
+                        let paths: Vec<PathBuf> = text
+                            .lines()
+                            .map(|l| l.trim())
+                            .filter(|l| !l.is_empty())
+                            .map(PathBuf::from)
+                            .filter(|p| p.exists())
+                            .collect();
+                        ShowWindow(ctx.menu_hwnd, SW_HIDE);
+                        let _ = ctx.proxy.send_event(UserEvent::ShowMain);
+                        if !paths.is_empty() {
+                            let _ = ctx.proxy.send_event(UserEvent::DroppedPaths(paths));
+                        }
+                        return 1;
+                    }
+                }
+            }
             0
         }
         WM_EXIT_TRAY_THREAD => {

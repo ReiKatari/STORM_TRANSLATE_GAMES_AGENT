@@ -242,10 +242,12 @@ impl StudioRuntime {
     }
 
     pub fn active_branch_data(&self) -> &BranchData {
+        static EMPTY_BRANCH: std::sync::OnceLock<BranchData> = std::sync::OnceLock::new();
         self.persisted
             .branches
             .get(&self.persisted.active_branch)
-            .unwrap_or_else(|| self.persisted.branches.values().next().unwrap())
+            .or_else(|| self.persisted.branches.values().next())
+            .unwrap_or_else(|| EMPTY_BRANCH.get_or_init(BranchData::default))
     }
 
     pub fn active_branch_mut(&mut self) -> &mut BranchData {
@@ -860,6 +862,8 @@ impl StudioRuntime {
         for rv in src.review_ids {
             dst.review_ids.insert(rv);
         }
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.apply_active_branch_state();
         self.save();
         Ok(count)
@@ -868,7 +872,7 @@ impl StudioRuntime {
     pub fn commit(&mut self, message: &str) -> ProjectCommit {
         let br = self.active_branch_data().clone();
         let meta = ProjectCommit {
-            id: format!("c_{}", Local::now().format("%Y%m%d_%H%M%S")),
+            id: format!("c_{}", Local::now().format("%Y%m%d_%H%M%S_%3f")),
             timestamp: Local::now().format("%Y-%m-%d %H:%M").to_string(),
             message: if message.trim().is_empty() { "Контрольная точка".to_string() } else { message.trim().to_string() },
             branch: br.name.clone(),
@@ -907,6 +911,8 @@ impl StudioRuntime {
         br.enabled_bugfixes = snap.enabled_bugfixes;
         br.approved_ids = snap.approved_ids;
         br.review_ids = snap.review_ids;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.apply_active_branch_state();
         self.save();
         Ok(())

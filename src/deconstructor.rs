@@ -2822,11 +2822,6 @@ pub fn recalc_rom_checksums(ext: &str, bytes: &mut [u8]) -> bool {
             let base = if bytes.len() % 1024 == 512 { 512 } else { 0 };
             if bytes.len() > base + 0x10000 {
                 let (sinfo, _) = rom_engines::parse_snes_header(bytes);
-                let mut sum: u16 = 0;
-                for &b in &bytes[base..] {
-                    sum = sum.wrapping_add(b as u16);
-                }
-                let comp = sum ^ 0xFFFF;
                 let off = if sinfo.mapper_or_layout.contains("ExHiROM") && bytes.len() > base + 0x410000 {
                     base + 0x40FFDC
                 } else if sinfo.mapper_or_layout.contains("HiROM") {
@@ -2835,6 +2830,16 @@ pub fn recalc_rom_checksums(ext: &str, bytes: &mut [u8]) -> bool {
                     base + 0x7FDC
                 };
                 if off + 4 <= bytes.len() {
+                    // SNES checksum rule: exclude the 4 checksum/complement bytes and add 0x1FE (0xFF + 0xFF)
+                    let mut sum: u16 = 0x01FE;
+                    for (idx, &b) in bytes[base..].iter().enumerate() {
+                        let abs = base + idx;
+                        if abs >= off && abs < off + 4 {
+                            continue;
+                        }
+                        sum = sum.wrapping_add(b as u16);
+                    }
+                    let comp = sum ^ 0xFFFF;
                     bytes[off..off + 2].copy_from_slice(&comp.to_le_bytes());
                     bytes[off + 2..off + 4].copy_from_slice(&sum.to_le_bytes());
                     return true;
@@ -3258,6 +3263,7 @@ fn patch_single_file_bytes(
         }
     } else {
         // 4. Generic binary / ROM / DOS .EXE/.COM/.DAT/.OVR/.MIX patching + pointer relocation
+        let protected_ranges = rom_engines::protected_header_ranges(&ext_low, raw.len());
         let mut free_cursor: Vec<(u64, usize, u64)> = re_report
             .map(|r| {
                 r.free_space_regions
@@ -3311,6 +3317,14 @@ fn patch_single_file_bytes(
                         max_bytes: 0,
                     });
                 }
+                continue;
+            }
+            let end_slot = start.saturating_add(max_b);
+            if protected_ranges.iter().any(|&(ps, pe)| start < pe && end_slot > ps) {
+                warnings.push(format!(
+                    "Пропущена строка #{} ({}): попадает в защищенный заголовок/вектор ROM (0x{:X})",
+                    entry.index, entry.location, start
+                ));
                 continue;
             }
             let encoded = rom_engines::encode_for_name(&entry.encoding, new_val, tbl);
@@ -4009,10 +4023,13 @@ pub fn build_patched_copy(
             if let Some(ed) = texture_overrides.get(&tex.id) {
                 let src_ed = Path::new(ed);
                 if src_ed.is_file() {
+                    let safe_fallback = sanitize_archive_filename(&tex.name);
                     let rel = Path::new(&tex.source_file)
                         .strip_prefix(source_path)
-                        .unwrap_or_else(|_| Path::new(&tex.name));
-                    let dst = final_output.join(rel);
+                        .ok()
+                        .and_then(|p| validate_relative_archive_member(&p.to_string_lossy()).ok())
+                        .unwrap_or_else(|| PathBuf::from(&safe_fallback));
+                    let dst = final_output.join(&rel);
                     if let Some(p) = dst.parent() { let _ = fs::create_dir_all(p); }
                     let ext_l = dst.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                     let orig_src = source_path.join(rel);
@@ -5905,5 +5922,22 @@ mod council_subtitle_and_header_tests {
         assert!(!rom_engines::protected_header_ranges("nes", 32784).is_empty());
         assert!(!rom_engines::protected_header_ranges("gba", 4096).is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod storm_team_v28_decon_tests {
+    use super::*;
+
+    #[test]
+    fn snes_checksum_excludes_old_header_bytes() {
+        let mut rom = vec![0u8; 0x20000];
+        // Put stale garbage at LoROM checksum slot 0x7FDC..0x7FE0
+        rom[0x7FDC..0x7FE0].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        assert!(recalc_rom_checksums("sfc", &mut rom));
+        let comp = u16::from_le_bytes([rom[0x7FDC], rom[0x7FDD]]);
+        let sum = u16::from_le_bytes([rom[0x7FDE], rom[0x7FDF]]);
+        assert_eq!(comp ^ sum, 0xFFFF);
+        assert_eq!(sum, 0x01FE);
     }
 }

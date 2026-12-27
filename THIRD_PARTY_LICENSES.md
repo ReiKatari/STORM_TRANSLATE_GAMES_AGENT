@@ -47,3 +47,17 @@
 
 - **Microsoft .NET Desktop Runtime / Windows Forms** - MIT License (Microsoft Corporation).
 - **Microsoft Edge WebView2 Runtime** - системный компонент Windows (Microsoft Corporation).
+
+## 4. Краткие тексты лицензий и уведомления о правах
+
+### MIT License (Rust crates, .NET Windows Forms)
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files, to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to the inclusion of the original copyright and permission notice. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+### Apache License 2.0 (`tao`, `wry`, dual-licensed crates)
+Licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+
+### Mozilla Public License 2.0 (`encoding_rs` portions, transitive crates)
+Covered under the Mozilla Public License, v. 2.0 (https://mozilla.org/MPL/2.0/). Source code of unmodified MPL-2.0 crates is available at https://crates.io/ in the exact versions pinned by `Cargo.lock`.
+
+### SIL Open Font License 1.1 (Bundled WOFF2/TTF Fonts)
+Copyright holders: Rasmus Andersson (Inter), Tokotype (Plus Jakarta Sans), Vercel (Geist), Mikhail Sharanda (Manrope), Rodrigo Fuenzalida (Outfit), Julieta Ulanovsky (Montserrat), Hubert & Fischer (Rubik), Indian Type Foundry (Rajdhani), JetBrains s.r.o. (JetBrains Mono), Microsoft Corporation (Cascadia Code). Licensed under SIL OFL 1.1 (https://openfontlicense.org/): free to embed and redistribute with software; fonts may not be sold by themselves.

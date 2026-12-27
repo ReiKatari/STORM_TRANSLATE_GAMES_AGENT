@@ -1296,7 +1296,7 @@ namespace StormTranslateGamesAgent.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM TRANSLATE GAMES AGENT";
-        private const string AppVersion = "2.7.0";
+        private const string AppVersion = "2.8.0";
         private const string LegacyUninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT";
         private const string AppFolderName = "STORM TRANSLATE GAMES AGENT";
         private const string ExeName = "STORM TRANSLATE GAMES AGENT.exe";
@@ -2580,16 +2580,24 @@ namespace StormTranslateGamesAgent.Installer
             if (isInstalling) return;
             if (rbPortable.Checked)
             {
-                // Clean path without PORTABLE or version suffix (Law #44)
+                // Clean path without PORTABLE or version suffix (Law #44) + zero system modifications in Portable mode
                 txtInstallPath.Text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, AppFolderName);
                 chkDesktop.Checked = false;
                 chkStartMenu.Checked = false;
+                chkFirewall.Checked = false;
+                chkInstallCert.Checked = false;
+                chkFirewall.Enabled = false;
+                chkInstallCert.Enabled = false;
             }
             else
             {
                 txtInstallPath.Text = GetDefaultStandardPath(detectedInstallLocation);
                 chkDesktop.Checked = true;
                 chkStartMenu.Checked = true;
+                chkFirewall.Enabled = true;
+                chkInstallCert.Enabled = true;
+                chkFirewall.Checked = true;
+                chkInstallCert.Checked = true;
             }
         }
 

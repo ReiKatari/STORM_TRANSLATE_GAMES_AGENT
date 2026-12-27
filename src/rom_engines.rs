@@ -1871,7 +1871,10 @@ fn read_ue_fstring(data: &[u8], pos: &mut usize) -> Option<String> {
         let trimmed = slice.strip_suffix(&[0]).unwrap_or(slice);
         return Some(String::from_utf8_lossy(trimmed).to_string());
     }
-    let chars = (-len) as usize;
+    let chars = len.unsigned_abs() as usize;
+    if chars > 1_048_576 {
+        return None;
+    }
     let byte_len = chars.checked_mul(2)?;
     if *pos + byte_len > data.len() {
         return None;
@@ -2220,9 +2223,9 @@ pub fn extract_iso9660_info(raw: &[u8], fname: &str, limit: usize) -> Option<(Ro
     if root_lba * sector_sz + data_off + root_sz.min(2048) <= raw.len() {
         let dir_base = root_lba * sector_sz + data_off;
         let mut p = 0usize;
-        while p < root_sz.min(2048) && dir_base + p + 33 < raw.len() {
+        while p < root_sz.min(2048) && dir_base + p + 33 <= raw.len() {
             let rlen = raw[dir_base + p] as usize;
-            if rlen == 0 {
+            if rlen < 33 || dir_base + p + rlen > raw.len() {
                 break;
             }
             let rec = &raw[dir_base + p..dir_base + p + rlen];
@@ -2321,8 +2324,13 @@ pub fn extract_elf_data_sections(raw: &[u8]) -> Option<(RomAnalysisInfo, Vec<(us
     let le = raw[5] == 1;
     let r16 = |o: usize| if le { read_u16_le(raw, o) } else { if o + 2 <= raw.len() { Some(u16::from_be_bytes([raw[o], raw[o + 1]])) } else { None } };
     let r32 = |o: usize| if le { read_u32_le(raw, o) } else { read_u32_be(raw, o) };
+    let r64 = |o: usize| -> Option<u64> {
+        if o + 8 > raw.len() { return None; }
+        let arr: [u8; 8] = raw[o..o + 8].try_into().ok()?;
+        Some(if le { u64::from_le_bytes(arr) } else { u64::from_be_bytes(arr) })
+    };
     let (shoff, shentsz, shnum, shstrndx) = if is_64 {
-        let so = if le { read_u64_le(raw, 40)? } else { u64::from_be_bytes(raw[40..48].try_into().ok()?) } as usize;
+        let so = r64(40)? as usize;
         (so, r16(58)? as usize, r16(60)? as usize, r16(62)? as usize)
     } else {
         (r32(32)? as usize, r16(46)? as usize, r16(48)? as usize, r16(50)? as usize)
@@ -2332,7 +2340,7 @@ pub fn extract_elf_data_sections(raw: &[u8]) -> Option<(RomAnalysisInfo, Vec<(us
         return None;
     }
     let str_off = if is_64 {
-        read_u64_le(raw, str_hdr + 24).unwrap_or(0) as usize
+        r64(str_hdr + 24).unwrap_or(0) as usize
     } else {
         r32(str_hdr + 16).unwrap_or(0) as usize
     };
@@ -2351,7 +2359,7 @@ pub fn extract_elf_data_sections(raw: &[u8]) -> Option<(RomAnalysisInfo, Vec<(us
         let end_n = raw[abs_n..].iter().position(|&b| b == 0).map(|x| abs_n + x).unwrap_or(abs_n);
         let sname = String::from_utf8_lossy(&raw[abs_n..end_n]).to_string();
         let (off, sz) = if is_64 {
-            (read_u64_le(raw, sh + 24).unwrap_or(0) as usize, read_u64_le(raw, sh + 32).unwrap_or(0) as usize)
+            (r64(sh + 24).unwrap_or(0) as usize, r64(sh + 32).unwrap_or(0) as usize)
         } else {
             (r32(sh + 16).unwrap_or(0) as usize, r32(sh + 20).unwrap_or(0) as usize)
         };
@@ -3715,5 +3723,31 @@ mod tests {
         }
         let hits = relative_search_rom(&rom, "AUTO", "SNES");
         assert!(hits.iter().any(|h| h.alphabet == "JP_KATA_GOJUON" && h.base_byte == 0x40));
+    }
+}
+
+#[cfg(test)]
+mod storm_team_v28_tests {
+    use super::*;
+
+    #[test]
+    fn ue_fstring_i32_min_does_not_panic() {
+        let data = i32::MIN.to_le_bytes();
+        let mut pos = 0usize;
+        assert_eq!(read_ue_fstring(&data, &mut pos), None);
+    }
+
+    #[test]
+    fn iso9660_truncated_record_does_not_panic() {
+        let mut raw = vec![0u8; 20 * 2048];
+        let pvd = 16 * 2048;
+        raw[pvd] = 1;
+        raw[pvd + 1..pvd + 6].copy_from_slice(b"CD001");
+        raw[pvd + 156 + 2..pvd + 156 + 6].copy_from_slice(&18u32.to_le_bytes());
+        raw[pvd + 156 + 10..pvd + 156 + 14].copy_from_slice(&2048u32.to_le_bytes());
+        // Malformed record length < 33 must not panic
+        raw[18 * 2048] = 12;
+        let res = extract_iso9660_info(&raw, "corrupt.iso", 64);
+        assert!(res.is_some());
     }
 }

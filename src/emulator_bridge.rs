@@ -209,9 +209,10 @@ pub fn capture_standalone_rom_frames(
         let _ = std::fs::remove_file(&out_png);
 
         let mut cmd = std::process::Command::new(&exe);
+        let clean_rom = strip_unc_prefix(&rom_path.to_string_lossy());
         cmd.arg("-L")
             .arg(&core)
-            .arg(rom_path)
+            .arg(&clean_rom)
             .arg("--appendconfig")
             .arg(&silent_cfg)
             .arg(format!("--max-frames={frame_num}"))
@@ -222,6 +223,8 @@ pub fn capture_standalone_rom_frames(
             .env("ALSOFT_DRIVERS", "null")
             .env("PULSE_SERVER", "none")
             .env("STORM_QA_HIDDEN", "1")
+            .env("STORM_QA_SILENT_BG", "1")
+            .env("STORM_TEST_HEADLESS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

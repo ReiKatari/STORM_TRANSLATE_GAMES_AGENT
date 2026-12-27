@@ -1,0 +1,10 @@
+{
+  "schema": "storm.design.parity/1",
+  "project": "STORM TRANSLATE GAMES AGENT",
+  "design_system_version": "2.0.0",
+  "approved_preset": "STORM HYPER VELVET",
+  "manifest_sha256": "97267669fb5d3756267ebf28a42e7aba54cba6fb1be85edda507b8271355e387",
+  "rust_migration_status": "native_rust",
+  "uniform_icon_grid": "ui/storm_uniform_icon_grid.js",
+  "ecosystem_profile": "%AppData%\\STORM\\ecosystem_profile.json"
+}

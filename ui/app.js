@@ -26,7 +26,7 @@
     midnight: ["#0d0b18", "#141026", "#f8fafc", "#b5a9d8"],
     night: ["#040508", "#0a0d14", "#eef2fa", "#9aa7c2"],
     dark: ["#111318", "#191c22", "#f4f4f6", "#a1a7b3"],
-    day: ["#f4f6fb", "#e9eef7", "#111827", "#4b5565"],
+    day: ["#f4f6fb", "#e9eef7", "#0f172a", "#334155"],
     fantasy: ["#0e1324", "#1a1530", "#fef9c3", "#cbb8de"],
     cyberpunk: ["#0b0a10", "#151026", "#f8fafc", "#7dd3fc"],
     warhammer: ["#0c0a08", "#191410", "#fef3c7", "#bda98c"],
@@ -296,13 +296,30 @@
     return `${r}, ${g}, ${b}`;
   }
 
-  function accentFgFor(hex) {
-    const [r, g, b] = hexToRgbTuple(hex).map((v) => {
-      const s = v / 255;
-      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-    });
-    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    return lum > 0.42 ? "#0f172a" : "#ffffff";
+  const ACCENT_BTN_GRADIENTS = {
+    "#8b5cf6": ["#7c3aed", "#6d28d9"],
+    "#06b6d4": ["#0e7490", "#155e75"],
+    "#3b82f6": ["#2563eb", "#1d4ed8"],
+    "#6366f1": ["#4f46e5", "#4338ca"],
+    "#14b8a6": ["#0f766e", "#115e59"],
+    "#10b981": ["#047857", "#065f46"],
+    "#84cc16": ["#4d7c0f", "#3f6212"],
+    "#f59e0b": ["#b45309", "#92400e"],
+    "#f97316": ["#c2410c", "#9a3412"],
+    "#ef4444": ["#dc2626", "#b91c1c"],
+    "#f43f5e": ["#e11d48", "#be123c"],
+    "#ec4899": ["#db2777", "#be185d"],
+    "#e2e8f0": ["#475569", "#334155"],
+  };
+
+  function accentBtnGradFor(hex) {
+    const k = String(hex || "#8b5cf6").trim().toLowerCase();
+    return ACCENT_BTN_GRADIENTS[k] || ["#7c3aed", "#6d28d9"];
+  }
+
+  function accentFgFor(_hex) {
+    // STORM HYPER VELVET 2.0.0: uniform crisp #ffffff text on harmonized jewel gradients (WCAG AA >= 4.5:1)
+    return "#ffffff";
   }
 
   function detectOsLangFromState() {
@@ -355,9 +372,12 @@
 
     document.body.className = `theme-${settings.theme || "midnight"}${settings.sidebar_collapsed ? " sidebar-collapsed" : ""}`;
     const accent = settings.accent || "#8B5CF6";
+    const [btnTop, btnBot] = accentBtnGradFor(accent);
     document.documentElement.style.setProperty("--accent", accent);
     document.documentElement.style.setProperty("--accent-rgb", hexToRgb(accent));
-    document.documentElement.style.setProperty("--accent-fg", accentFgFor(accent));
+    document.documentElement.style.setProperty("--accent-fg", "#ffffff");
+    document.documentElement.style.setProperty("--s-btn-top", btnTop);
+    document.documentElement.style.setProperty("--s-btn-bot", btnBot);
     document.documentElement.style.setProperty("--font-family", fontStackFor(settings.font || "Century Gothic"));
     const scale = settings.scale === "auto" ? 1 : Number(settings.scale || 100) / 100;
     document.documentElement.style.setProperty("--ui-scale", String(scale));
@@ -432,8 +452,25 @@
     }
   }
 
-  function openModal(id) { const el = document.getElementById(id); if (el) { el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.classList.remove("hidden"); } }
-  function closeModal(id) { const el = document.getElementById(id); if (el) el.classList.add("hidden"); }
+  let lastModalOpener = null;
+  function openModal(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    lastModalOpener = document.activeElement;
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-modal", "true");
+    el.classList.remove("hidden");
+    const first = el.querySelector("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex='0']");
+    if (first && typeof first.focus === "function") setTimeout(() => first.focus(), 10);
+  }
+  function closeModal(id) {
+    const el = document.getElementById(id);
+    if (el) el.classList.add("hidden");
+    if (lastModalOpener && typeof lastModalOpener.focus === "function" && lastModalOpener.isConnected) {
+      lastModalOpener.focus();
+      lastModalOpener = null;
+    }
+  }
   function showToast(kind, text) {
     const stack = document.getElementById("toastStack");
     if (!stack) return;
@@ -483,14 +520,14 @@
     const rs = appState.rules_stats || {};
     const modeLbl = appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst");
     card.innerHTML = `
-      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_target"))}</span><span class="sidebar-status-val tabular">${esc(s.target_level || "Q18")}</span></div>
-      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_std"))}</span><span class="sidebar-status-val tabular">${esc(rs.rules_count || 3560)} / ${esc(rs.gates_count || 56)}G</span></div>
-      <div class="sidebar-status-row"><span class="sidebar-status-lbl">${esc(tr("sb_stat_mode"))}</span><span class="sidebar-status-val">${esc(modeLbl)}</span></div>`;
+      <div class="sidebar-status-row"><span class="sidebar-status-lbl hv-field-label">${esc(tr("sb_stat_target"))}</span><span class="sidebar-status-val tabular">${esc(s.target_level || "Q18")}</span></div>
+      <div class="sidebar-status-row"><span class="sidebar-status-lbl hv-field-label">${esc(tr("sb_stat_std"))}</span><span class="sidebar-status-val tabular">${esc(rs.rules_count || 3560)} / ${esc(rs.gates_count || 56)}G</span></div>
+      <div class="sidebar-status-row"><span class="sidebar-status-lbl hv-field-label">${esc(tr("sb_stat_mode"))}</span><span class="sidebar-status-val">${esc(modeLbl)}</span></div>`;
   }
 
   function renderAboutTab() {
     if (!appState) return;
-    const ver = appState.version || "2.7.0";
+    const ver = appState.version || "2.8.0";
     const av = document.getElementById("aboutVersion");
     if (av) av.textContent = ver;
     const modeLabel = appState.is_portable ? tr("sys_mode_port") : tr("sys_mode_inst");
@@ -498,12 +535,12 @@
     const sysCard = document.getElementById("aboutSysCard");
     if (sysCard) {
       document.getElementById("aboutSysCard").innerHTML = `
-        <div class="about-sys-tile"><span>${esc(tr("sys_version"))}</span><strong class="tabular">${esc(ver)}</strong></div>
-        <div class="about-sys-tile"><span>${esc(tr("sys_os"))}</span><strong>Windows x64</strong></div>
-        <div class="about-sys-tile"><span>${esc(tr("sys_engine"))}</span><strong>Rust + WebView2</strong></div>
-        <div class="about-sys-tile"><span>${esc(tr("sys_mode"))}</span><strong>${esc(modeLabel)}</strong></div>
-        <div class="about-sys-tile"><span>${esc(tr("sys_sec"))}</span><strong>DPAPI + Authenticode</strong></div>
-        <div class="about-sys-tile"><span>${esc(tr("sys_rules"))}</span><strong class="tabular">${esc(rs.rules_count || 3560)} / ${esc(rs.gates_count || 56)}G / Q18</strong></div>`;
+        <div class="about-sys-tile hv-facet-field"><span class="hv-field-label">${esc(tr("sys_version"))}</span><strong class="tabular">${esc(ver)}</strong></div>
+        <div class="about-sys-tile hv-facet-field"><span class="hv-field-label">${esc(tr("sys_os"))}</span><strong>Windows x64</strong></div>
+        <div class="about-sys-tile hv-facet-field"><span class="hv-field-label">${esc(tr("sys_engine"))}</span><strong>Rust + WebView2</strong></div>
+        <div class="about-sys-tile hv-facet-field"><span class="hv-field-label">${esc(tr("sys_mode"))}</span><strong>${esc(modeLabel)}</strong></div>
+        <div class="about-sys-tile hv-facet-field"><span class="hv-field-label">${esc(tr("sys_sec"))}</span><strong>DPAPI + Authenticode</strong></div>
+        <div class="about-sys-tile hv-facet-field"><span class="hv-field-label">${esc(tr("sys_rules"))}</span><strong class="tabular">${esc(rs.rules_count || 3560)} / ${esc(rs.gates_count || 56)}G / Q18</strong></div>`;
     }
   }
 
@@ -559,6 +596,8 @@
     const auEl = document.getElementById("setAutoUpdates");
     if (auEl) auEl.checked = s.auto_check_updates !== false;
     document.getElementById("setAlwaysOnTop").checked = !!s.always_on_top;
+    const ecoEl = document.getElementById("setSyncEco");
+    if (ecoEl) ecoEl.checked = s.sync_ecosystem_profile !== false;
     const gEl = document.getElementById("setTrGlossary");
     if (gEl) gEl.checked = s.translator_use_glossary !== false;
     const bEl = document.getElementById("setTrBytes");
@@ -962,7 +1001,14 @@
   function autoSizeAllStudioTextareas() {
     const list = document.getElementById("stTextsList");
     if (!list) return;
-    list.querySelectorAll("textarea.stext-input").forEach(autoSizeTextarea);
+    const tas = Array.from(list.querySelectorAll("textarea.stext-input"));
+    if (!tas.length) return;
+    for (const ta of tas) { ta.style.minHeight = "0px"; ta.style.height = "0px"; }
+    const heights = tas.map((ta) => Math.max(44, ta.scrollHeight + 2));
+    for (let i = 0; i < tas.length; i++) {
+      tas[i].style.height = "";
+      tas[i].style.minHeight = `${heights[i]}px`;
+    }
   }
 
   function initStudioColumnResizers() {
@@ -2165,22 +2211,43 @@
     }
   ];
 
+  let guideSearchQuery = "";
+  let guideGridObserver = null;
+
   function renderGuideView() {
     const root = document.getElementById("guideViewRoot");
     if (!root) return;
     const ch = GUIDE_CHAPTERS[guideChapterIdx] || GUIDE_CHAPTERS[0];
     const activePin = ch.pins[guidePinIdx] || ch.pins[0];
-    const isRtl = document.documentElement.dir === "rtl";
+    const q = guideSearchQuery.trim().toLowerCase();
+    const visiblePins = q
+      ? ch.pins.filter((p) => (tr(p.tKey) + " " + tr(p.dKey)).toLowerCase().includes(q))
+      : ch.pins;
+    const quickTiles = [
+      { id: "qa", ico: "var(--ico-cyan)", label: tr("mode_qa") },
+      { id: "studio", ico: "var(--ico-violet)", label: tr("mode_studio") },
+      { id: "settings", ico: "var(--ico-amber)", label: tr("settings_short") },
+      { id: "library", ico: "var(--ico-emerald)", label: tr("nav_library") },
+    ];
     root.innerHTML = `<div class="guide-shell">
       <div class="page-head">
         <div>
           <h1 class="page-title">${esc(tr("guide_title"))}</h1>
           <p class="page-sub">${esc(tr("guide_sub"))}</p>
         </div>
-        <button class="btn-3d btn-primary btn-sm" id="btnGuideJump" type="button">${esc(tr(ch.jumpKey))}</button>
+        <div class="guide-search-row">
+          <input class="storm-input" id="guideSearchInput" type="text" value="${esc(guideSearchQuery)}" placeholder="${esc(tr("guide_search_ph"))}" aria-label="${esc(tr("guide_search_ph"))}"/>
+          <button class="btn-3d btn-primary btn-sm" id="btnGuideJump" type="button">${esc(tr(ch.jumpKey))}</button>
+        </div>
       </div>
-      <div class="guide-tabs">
-        ${GUIDE_CHAPTERS.map((c, i) => `<button class="guide-tab ${i === guideChapterIdx ? "active" : ""}" data-gch="${i}" type="button">${esc(tr(c.titleKey))}</button>`).join("")}
+      <div class="guide-tabs" role="tablist">
+        ${GUIDE_CHAPTERS.map((c, i) => `<button class="guide-tab ${i === guideChapterIdx ? "active" : ""}" data-gch="${i}" type="button" role="tab" aria-selected="${i === guideChapterIdx ? "true" : "false"}">${esc(tr(c.titleKey))}</button>`).join("")}
+      </div>
+      <div class="hv-icon-grid" id="guideQuickGrid">
+        ${quickTiles.map((qt) => `<button class="hv-icon-tile hv-facet-field" data-gquick="${qt.id}" type="button">
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke="${qt.ico}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" fill="${qt.ico}" fill-opacity="0.22"/><path d="M9 12l2 2 4-4"/></svg>
+          <span class="hv-icon-label-slot"><span class="hv-icon-label">${esc(qt.label)}</span></span>
+        </button>`).join("")}
       </div>
       <div class="guide-grid">
         <div class="guide-left-col">
@@ -2191,24 +2258,27 @@
                 <button class="guide-pin ${i === guidePinIdx ? "active" : ""}" data-gpin="${i}" type="button" style="left:${p.x}%;top:${p.y}%" aria-label="${esc(tr(p.tKey))}">${p.n}</button>`;
             }).join("")}
           </div>
-          <div class="guide-kb-strip">
-            <strong class="guide-kb-title">${esc(tr("guide_kb_title"))}:</strong>
+          <div class="guide-kb-strip hv-facet-field">
+            <strong class="guide-kb-title hv-field-label">${esc(tr("guide_kb_title"))}:</strong>
             <span><kbd>F1</kbd> ${esc(tr("guide_kb_f1"))}</span>
             <span><kbd>&larr;/&rarr;</kbd> ${esc(tr("guide_kb_arrows"))}</span>
             <span><kbd>Esc</kbd> ${esc(tr("guide_kb_esc"))}</span>
-            <span><kbd>Ctrl+Z/Y</kbd> Undo/Redo</span>
-            <span><kbd>Ctrl+H</kbd> Replace</span>
+            <span><kbd>Ctrl+Z/Y</kbd> ${esc(tr("guide_kb_undo"))}</span>
+            <span><kbd>Ctrl+H</kbd> ${esc(tr("guide_kb_replace"))}</span>
           </div>
         </div>
         <div class="guide-steps">
           <div class="guide-steps-list">
-            ${ch.pins.map((p, i) => `<div class="guide-step-card ${i === guidePinIdx ? "active" : ""}" data-gpin="${i}">
+            ${(visiblePins.length ? visiblePins : ch.pins).map((p) => {
+              const idx = ch.pins.indexOf(p);
+              return `<div class="guide-step-card hv-facet-field ${idx === guidePinIdx ? "active" : ""}" data-gpin="${idx}" role="button" tabindex="0" aria-pressed="${idx === guidePinIdx ? "true" : "false"}">
               <div class="guide-card-num">${p.n}</div>
               <div style="min-width:0">
-                <h4>${esc(tr(p.tKey))}</h4>
+                <h4 class="hv-field-label">${esc(tr(p.tKey))}</h4>
                 <p>${esc(tr(p.dKey))}</p>
               </div>
-            </div>`).join("")}
+            </div>`;
+            }).join("")}
           </div>
           <div class="guide-nav-row">
             <button class="btn-3d btn-sm btn-ghost" id="btnGuidePrev" type="button">${esc(tr("guide_prev"))}</button>
@@ -2218,11 +2288,37 @@
         </div>
       </div>
     </div>`;
+    const gSearch = document.getElementById("guideSearchInput");
+    if (gSearch) {
+      gSearch.oninput = (e) => {
+        guideSearchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        renderGuideView();
+        const fresh = document.getElementById("guideSearchInput");
+        if (fresh) { fresh.focus(); try { fresh.setSelectionRange(pos, pos); } catch (_) {} }
+      };
+    }
+    const qGrid = document.getElementById("guideQuickGrid");
+    if (qGrid && window.StormUniformIconGrid) {
+      if (guideGridObserver && typeof guideGridObserver.disconnect === "function") guideGridObserver.disconnect();
+      guideGridObserver = window.StormUniformIconGrid.observe(qGrid);
+    }
+    root.querySelectorAll("[data-gquick]").forEach((b) => {
+      b.onclick = () => {
+        const target = b.dataset.gquick;
+        if (target === "settings") { renderSettingsPickers(); openModal("settingsModal"); }
+        else if (target === "studio") { updateSettingsField({ app_mode: "studio" }); switchTab("studioTexts"); }
+        else if (target === "library") { switchTab("library"); }
+        else { updateSettingsField({ app_mode: "qa" }); switchTab("overview"); }
+      };
+    });
     root.querySelectorAll("[data-gch]").forEach((b) => {
       b.onclick = () => { guideChapterIdx = Number(b.dataset.gch) || 0; guidePinIdx = 0; renderGuideView(); };
     });
     root.querySelectorAll("[data-gpin]").forEach((el) => {
-      el.onclick = () => { guidePinIdx = Number(el.dataset.gpin) || 0; renderGuideView(); };
+      const act = () => { guidePinIdx = Number(el.dataset.gpin) || 0; renderGuideView(); };
+      el.onclick = act;
+      el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act(); } };
     });
     const prev = document.getElementById("btnGuidePrev");
     if (prev) prev.onclick = () => { guidePinIdx = (guidePinIdx - 1 + ch.pins.length) % ch.pins.length; renderGuideView(); };
@@ -2315,7 +2411,7 @@
     if (!info) return;
     activeUpdateInfo = info;
     selectedUpdateMirror = info.source === "github" && info.github_download_url ? "github" : (info.sgw_download_url ? "storm" : "github");
-    document.getElementById("updCurVer").textContent = String(info.current_version || (appState && appState.version) || "2.6.2").replace(/^[vV]/, "");
+    document.getElementById("updCurVer").textContent = String(info.current_version || (appState && appState.version) || "2.8.0").replace(/^[vV]/, "");
     document.getElementById("updNewVer").textContent = String(info.latest_version || "").replace(/^[vV]/, "");
     const localized = selectLocalizedReleaseNotes(info.notes || info.title || "", effectiveLang());
     document.getElementById("updNotesBox").innerHTML = renderReleaseMd(localized) || "-";
@@ -2934,6 +3030,8 @@
     if (ctEl) ctEl.onchange = (e) => updateSettingsField({ close_to_tray: e.target.checked });
     const auEl = document.getElementById("setAutoUpdates");
     if (auEl) auEl.onchange = (e) => updateSettingsField({ auto_check_updates: e.target.checked });
+    const ecoBind = document.getElementById("setSyncEco");
+    if (ecoBind) ecoBind.onchange = (e) => updateSettingsField({ sync_ecosystem_profile: e.target.checked });
     document.querySelectorAll("[data-browse-dir]").forEach((b) => {
       b.onclick = () => sendIpc("pick_settings_dir", { field: b.dataset.browseDir });
     });

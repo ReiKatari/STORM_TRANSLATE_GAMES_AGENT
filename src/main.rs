@@ -40,17 +40,19 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, Window, WindowBuilder};
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, POINT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
+use windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, EnumWindows, FindWindowW,
-    GetWindowTextW, IsIconic, IsWindowVisible, MessageBoxW, PostMessageW, SetForegroundWindow,
-    ShowWindow, ASFW_ANY, MB_ICONERROR, MB_OK, MSGFLT_ALLOW, SW_RESTORE, SW_SHOW,
+    GetWindowTextW, IsIconic, IsWindowVisible, MessageBoxW, PostMessageW, SendMessageTimeoutW,
+    SetForegroundWindow, SetProcessDPIAware, ShowWindow, ASFW_ANY, MB_ICONERROR, MB_OK,
+    MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, WM_COPYDATA,
 };
 use wry::http::{header::CONTENT_TYPE, Response};
 use wry::{DragDropEvent, WebContext, WebViewBuilder};
@@ -72,6 +74,7 @@ const GUIDE_SETTINGS_PNG: &[u8] = include_bytes!("../assets/screenshots/03_setti
 const UI_INDEX_HTML: &str = include_str!("../ui/index.html");
 const UI_STYLES_CSS: &str = include_str!("../ui/styles.css");
 const UI_I18N_JS: &str = include_str!("../ui/i18n.js");
+const UI_UNIFORM_GRID_JS: &str = include_str!("../ui/storm_uniform_icon_grid.js");
 const UI_APP_JS: &str = include_str!("../ui/app.js");
 
 const WM_DROPFILES_MSG: u32 = 0x0233;
@@ -109,6 +112,9 @@ struct IpcMessage {
     payload: Value,
 }
 
+#[inline]
+fn continue_noop() {}
+
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
@@ -145,7 +151,32 @@ fn install_safe_panic_hook() {
     }));
 }
 
-fn activate_existing_instance() -> bool {
+fn collect_cli_launch_paths(args: &[String]) -> Vec<PathBuf> {
+    args.iter()
+        .skip(1)
+        .filter(|a| !a.starts_with("--"))
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .collect()
+}
+
+fn init_dpi_awareness_safe() {
+    unsafe {
+        let user32 = to_wide("user32.dll");
+        let hmod = GetModuleHandleW(user32.as_ptr());
+        if !hmod.is_null() {
+            if let Some(proc_fn) = GetProcAddress(hmod, b"SetProcessDpiAwarenessContext\0".as_ptr()) {
+                let set_ctx: unsafe extern "system" fn(isize) -> BOOL = std::mem::transmute(proc_fn);
+                if set_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 as isize) != 0 {
+                    return;
+                }
+            }
+        }
+        let _ = SetProcessDPIAware();
+    }
+}
+
+fn activate_existing_instance(cli_paths: &[PathBuf]) -> bool {
     unsafe {
         let name = to_wide("Local\\STORM_TRANSLATE_GAMES_AGENT_SINGLE_V1");
         let _mutex = CreateMutexW(ptr::null(), 1, name.as_ptr());
@@ -154,7 +185,31 @@ fn activate_existing_instance() -> bool {
             let cls = to_wide(tray::TRAY_HOST_CLASS);
             let tray_hwnd = FindWindowW(cls.as_ptr(), ptr::null());
             if !tray_hwnd.is_null() {
-                let _ = PostMessageW(tray_hwnd, tray::WM_RESTORE_MAIN, 0, 0);
+                if !cli_paths.is_empty() {
+                    let joined = cli_paths
+                        .iter()
+                        .map(|p| clean_windows_path(p))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let bytes = joined.as_bytes();
+                    let cds = COPYDATASTRUCT {
+                        dwData: tray::WM_COPYDATA_MAGIC,
+                        cbData: bytes.len() as u32,
+                        lpData: bytes.as_ptr() as *mut _,
+                    };
+                    let mut out_res: usize = 0;
+                    let _ = SendMessageTimeoutW(
+                        tray_hwnd,
+                        WM_COPYDATA,
+                        0,
+                        &cds as *const COPYDATASTRUCT as LPARAM,
+                        SMTO_ABORTIFHUNG,
+                        2000,
+                        &mut out_res,
+                    );
+                } else {
+                    let _ = PostMessageW(tray_hwnd, tray::WM_RESTORE_MAIN, 0, 0);
+                }
                 return true;
             }
             unsafe extern "system" fn enum_proc(hwnd: HWND, _lp: LPARAM) -> BOOL {
@@ -190,7 +245,37 @@ fn load_window_icon() -> Option<Icon> {
     Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
-fn compute_initial_geometry(window: &Window) -> (LogicalSize<f64>, Option<LogicalPosition<f64>>) {
+fn compute_initial_geometry(window: &Window, settings: &AppSettings) -> (LogicalSize<f64>, Option<LogicalPosition<f64>>, bool) {
+    // Law 70: Restore persisted window coordinates & monitor-clamped geometry
+    if let (Some(sx), Some(sy), Some(sw), Some(sh)) = (settings.window_x, settings.window_y, settings.window_w, settings.window_h) {
+        if sw >= 1140 && sh >= 680 {
+            let mut clamped_x = sx;
+            let mut clamped_y = sy;
+            let mut clamped_w = sw as i32;
+            let mut clamped_h = sh as i32;
+            unsafe {
+                let pt = POINT { x: sx + (clamped_w / 2), y: sy + (clamped_h / 2) };
+                let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                    let wa = mi.rcWork;
+                    let wa_w = (wa.right - wa.left).max(1140);
+                    let wa_h = (wa.bottom - wa.top).max(680);
+                    clamped_w = clamped_w.min(wa_w);
+                    clamped_h = clamped_h.min(wa_h);
+                    clamped_x = clamped_x.clamp(wa.left, wa.right - clamped_w);
+                    clamped_y = clamped_y.clamp(wa.top, wa.bottom - clamped_h);
+                }
+            }
+            let scale = window.scale_factor().max(1.0);
+            return (
+                LogicalSize::new((clamped_w as f64) / scale, (clamped_h as f64) / scale),
+                Some(LogicalPosition::new((clamped_x as f64) / scale, (clamped_y as f64) / scale)),
+                settings.window_maximized,
+            );
+        }
+    }
     if let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) {
         let scale = m.scale_factor();
         let phys = m.size();
@@ -203,10 +288,33 @@ fn compute_initial_geometry(window: &Window) -> (LogicalSize<f64>, Option<Logica
         let y = (pos.y as f64 / scale) + (lh - h) / 2.0;
         return (
             LogicalSize::new(w, h),
-            Some(LogicalPosition::new(x.max(0.0), y.max(0.0))),
+            Some(LogicalPosition::new(x, y)),
+            settings.window_maximized,
         );
     }
-    (LogicalSize::new(1360.0, 860.0), None)
+    (LogicalSize::new(1360.0, 860.0), None, settings.window_maximized)
+}
+
+fn persist_window_geometry(ctrl: &AppController, window: &Window) {
+    let is_max = window.is_maximized();
+    let is_min = window.is_minimized();
+    if is_min {
+        return;
+    }
+    let mut st = ctrl.lock_state();
+    st.settings.window_maximized = is_max;
+    if !is_max {
+        if let Ok(pos) = window.outer_position() {
+            let sz = window.inner_size();
+            if sz.width >= 1140 && sz.height >= 680 {
+                st.settings.window_x = Some(pos.x);
+                st.settings.window_y = Some(pos.y);
+                st.settings.window_w = Some(sz.width);
+                st.settings.window_h = Some(sz.height);
+            }
+        }
+    }
+    let _ = storage::save_settings(&st.settings);
 }
 
 fn register_media(media: &MediaMap, key: String, path: PathBuf) -> String {
@@ -276,7 +384,7 @@ fn run_cli_self_test() -> i32 {
     let cs = tmp.join("cs.png");
     img.save(&src).expect("save src");
     visual_annotator::render_annotated_screenshot(&src, &ann, &[&cv_hits[0]]).expect("render annotated");
-    visual_annotator::render_contact_sheet("SELF TEST", "Q16", 100.0, &[(ann.clone(), "s.png".to_string(), 1)], &cs)
+    visual_annotator::render_contact_sheet("SELF TEST", "Q18", 100.0, &[(ann.clone(), "s.png".to_string(), 1)], &cs)
         .expect("render contact sheet");
     assert!(ann.is_file() && cs.is_file());
     println!("ANNOTATOR: PASS");
@@ -1428,6 +1536,12 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     if ns.tools_dir != st.settings.tools_dir && !Path::new(&ns.tools_dir).is_dir() {
                         ns.tools_dir = st.settings.tools_dir.clone();
                     }
+                    // Preserve persisted Law 70 window geometry managed by native window events
+                    ns.window_x = st.settings.window_x;
+                    ns.window_y = st.settings.window_y;
+                    ns.window_w = st.settings.window_w;
+                    ns.window_h = st.settings.window_h;
+                    ns.window_maximized = st.settings.window_maximized;
                     top_changed = st.settings.always_on_top != ns.always_on_top;
                     new_top = ns.always_on_top;
                     st.settings = ns;
@@ -2300,26 +2414,31 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
         }
         "studio_save_texture_canvas" => {
             let tex_id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let safe_tid: String = tex_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
             let b64 = msg.payload.get("data_url").and_then(|x| x.as_str()).unwrap_or("");
             let clean_b64 = b64.split(',').nth(1).unwrap_or(b64);
+            if !safe_tid.is_empty() && safe_tid == tex_id {
             if let Ok(bytes) = B64.decode(clean_b64) {
                 let mut saved_pair = None;
                 {
                     let mut st = ctrl.lock_state();
                     if let Some(ref mut studio) = st.studio {
-                        let out = studio.project_dir.join("edited_textures").join(format!("{tex_id}_{}.png", Local::now().timestamp_millis()));
+                        if !studio.textures.iter().any(|t| t.id == safe_tid) { continue_noop(); }
+                        else {
+                        let out = studio.project_dir.join("edited_textures").join(format!("{safe_tid}_{}.png", Local::now().timestamp_millis()));
                         if let Some(p) = out.parent() { let _ = std::fs::create_dir_all(p); }
                         if std::fs::write(&out, &bytes).is_ok() {
                             let clean = clean_windows_path(&out);
-                            studio.set_texture_override(&tex_id, Some(clean));
+                            studio.set_texture_override(&safe_tid, Some(clean));
                             saved_pair = Some((studio.persisted.project_id.clone(), out));
+                        }
                         }
                     }
                 }
                 if let Some((pid, out)) = saved_pair {
-                    let url = register_media(&ctrl.media, format!("{pid}_{tex_id}_edit.png"), out);
+                    let url = register_media(&ctrl.media, format!("{pid}_{safe_tid}_edit.png"), out);
                     if let Some(ref mut studio) = ctrl.lock_state().studio {
-                        if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == tex_id) {
+                        if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == safe_tid) {
                             tx.edited_url = Some(url);
                         }
                     }
@@ -2327,9 +2446,12 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                     ctrl.send_toast("success", "Текстура сохранена в ветку проекта");
                 }
             }
+            }
         }
         "studio_replace_texture_file" => {
             let tex_id = msg.payload.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let safe_tid: String = tex_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+            if safe_tid.is_empty() || safe_tid != tex_id { return; }
             let ctrl_c = ctrl.clone();
             std::thread::spawn(move || {
                 if let Some(fp) = rfd::FileDialog::new().add_filter("PNG/Image", &["png", "jpg", "bmp"]).pick_file() {
@@ -2338,16 +2460,18 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                         {
                             let mut st = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(ref mut studio) = st.studio {
-                                let out = studio.project_dir.join("edited_textures").join(format!("{tex_id}_rep.png"));
+                                if studio.textures.iter().any(|t| t.id == safe_tid) {
+                                let out = studio.project_dir.join("edited_textures").join(format!("{safe_tid}_rep.png"));
                                 if let Some(p) = out.parent() { let _ = std::fs::create_dir_all(p); }
                                 if img.save(&out).is_ok() {
-                                    studio.set_texture_override(&tex_id, Some(clean_windows_path(&out)));
+                                    studio.set_texture_override(&safe_tid, Some(clean_windows_path(&out)));
                                     saved = Some((studio.persisted.project_id.clone(), out));
+                                }
                                 }
                             }
                         }
                         if let Some((pid, out)) = saved {
-                            let url = register_media(&ctrl_c.media, format!("{pid}_{tex_id}_edit.png"), out);
+                            let url = register_media(&ctrl_c.media, format!("{pid}_{safe_tid}_edit.png"), out);
                             if let Some(ref mut studio) = ctrl_c.state.lock().unwrap_or_else(|e| e.into_inner()).studio {
                                 if let Some(tx) = studio.textures.iter_mut().find(|t| t.id == tex_id) {
                                     tx.edited_url = Some(url);
@@ -3001,12 +3125,13 @@ fn main() {
         }
     }
 
-    if activate_existing_instance() {
+    let launch_paths = collect_cli_launch_paths(&args);
+    if activate_existing_instance(&launch_paths) {
         return;
     }
 
+    init_dpi_awareness_safe();
     unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let aumid = to_wide("STORM.TranslateGamesAgent");
         let _ = SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
     }
@@ -3075,9 +3200,10 @@ fn main() {
         }
     };
     window.set_min_inner_size(Some(LogicalSize::new(1140.0, 680.0)));
-    let (init_sz, init_pos) = compute_initial_geometry(&window);
+    let (init_sz, init_pos, init_max) = compute_initial_geometry(&window, &settings);
     window.set_inner_size(init_sz);
     if let Some(p) = init_pos { window.set_outer_position(p); }
+    if init_max { window.set_maximized(true); }
     window.set_always_on_top(settings.always_on_top);
 
     let win_hwnd = window.hwnd();
@@ -3102,6 +3228,8 @@ fn main() {
             if let Some(media_key) = path.strip_prefix("/media/") {
                 let file_opt = media_for_proto.lock().ok().and_then(|m| m.get(media_key).cloned());
                 if let Some(fp) = file_opt {
+                    let meta_ok = std::fs::metadata(&fp).map(|m| m.len() <= 128 * 1024 * 1024).unwrap_or(false);
+                    if meta_ok {
                     if let Ok(bytes) = std::fs::read(&fp) {
                         let mime = match fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
                             "jpg" | "jpeg" => "image/jpeg",
@@ -3119,6 +3247,7 @@ fn main() {
                         };
                         return Response::builder().status(200).header(CONTENT_TYPE, mime).header("Cache-Control", "no-store").body(bytes.into()).unwrap_or_else(|_| Response::new(Vec::new().into()));
                     }
+                    }
                 }
                 return Response::builder().status(404).header(CONTENT_TYPE, "text/plain").body(Vec::new().into()).unwrap_or_else(|_| Response::new(Vec::new().into()));
             }
@@ -3129,6 +3258,7 @@ fn main() {
                 "/fonts.css" => ("text/css; charset=utf-8", embedded_fonts::UI_FONTS_CSS.as_bytes().to_vec()),
                 "/styles.css" => ("text/css; charset=utf-8", UI_STYLES_CSS.as_bytes().to_vec()),
                 "/i18n.js" => ("application/javascript; charset=utf-8", UI_I18N_JS.as_bytes().to_vec()),
+                "/storm_uniform_icon_grid.js" => ("application/javascript; charset=utf-8", UI_UNIFORM_GRID_JS.as_bytes().to_vec()),
                 "/app.js" => ("application/javascript; charset=utf-8", UI_APP_JS.as_bytes().to_vec()),
                 "/icon.png" => ("image/png", ICON_PNG_BYTES.to_vec()),
                 "/guide/qa.png" => ("image/png", GUIDE_QA_PNG.to_vec()),
@@ -3185,6 +3315,10 @@ fn main() {
     rt.spawn(async move {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let _ = show_proxy.send_event(UserEvent::ShowMain);
+        if !launch_paths.is_empty() {
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            let _ = show_proxy.send_event(UserEvent::DroppedPaths(launch_paths));
+        }
         if auto_upd {
             tokio::time::sleep(Duration::from_millis(1800)).await;
             let _ = show_proxy.send_event(UserEvent::CheckUpdates(false));
@@ -3201,14 +3335,23 @@ fn main() {
                     let _ = webview.evaluate_script("window.__stormShowExitConfirm && window.__stormShowExitConfirm();");
                 }
             }
+            Event::WindowEvent { event: WindowEvent::Moved(_), .. } => {
+                persist_window_geometry(&ctrl, &window);
+            }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
                 let is_max = window.is_maximized();
+                persist_window_geometry(&ctrl, &window);
                 let _ = webview.evaluate_script(&format!(
                     "window.__stormWindowState && window.__stormWindowState({{\"maximized\":{is_max}}});"
                 ));
             }
             Event::UserEvent(ev) => match ev {
-                UserEvent::ShowMain => { window.set_visible(true); window.set_minimized(false); window.set_focus(); }
+                UserEvent::ShowMain => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                    unsafe { let _ = SetForegroundWindow(win_hwnd as HWND); }
+                }
                 UserEvent::HideToTray => { window.set_visible(false); }
                 UserEvent::OpenAbout => {
                     window.set_visible(true);
@@ -3217,6 +3360,7 @@ fn main() {
                     let _ = webview.evaluate_script("window.__stormOpenAbout && window.__stormOpenAbout();");
                 }
                 UserEvent::ExitApp => {
+                    persist_window_geometry(&ctrl, &window);
                     if let Some(ref flag) = ctrl.lock_state().cancel_flag { flag.store(true, Ordering::Relaxed); }
                     tray_handle.shutdown();
                     *control_flow = ControlFlow::Exit;

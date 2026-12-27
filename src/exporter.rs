@@ -51,7 +51,7 @@ pub fn build_fix_prompt_markdown(
         md.push_str(&format!("- **SHA-256**: `{}`\n", sha));
     }
     md.push_str(&format!(
-        "- **Уровень качества**: `{}` (цель: `{}`) | **Оценка 43D**: `{:.0}/100`\n",
+        "- **Уровень качества**: `{}` (цель: `{}`) | **Оценка 50D**: `{:.0}/100`\n",
         session.achieved_level, session.target_level, session.overall_score
     ));
     md.push_str(&format!(

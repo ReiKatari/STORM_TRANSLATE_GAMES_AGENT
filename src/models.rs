@@ -53,9 +53,21 @@ pub struct AppSettings {
     pub schema_version: u32,
     #[serde(default)]
     pub retroarch_path: String,
+    #[serde(default = "default_true")]
+    pub sync_ecosystem_profile: bool,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
+    #[serde(default)]
+    pub window_w: Option<u32>,
+    #[serde(default)]
+    pub window_h: Option<u32>,
+    #[serde(default)]
+    pub window_maximized: bool,
 }
 
-fn default_schema_version() -> u32 { 2 }
+fn default_schema_version() -> u32 { 3 }
 
 fn default_modal_w() -> u32 { 920 }
 fn default_modal_h() -> u32 { 748 }
@@ -97,6 +109,12 @@ impl Default for AppSettings {
             skipped_update_version: String::new(),
             schema_version: default_schema_version(),
             retroarch_path: String::new(),
+            sync_ecosystem_profile: true,
+            window_x: None,
+            window_y: None,
+            window_w: None,
+            window_h: None,
+            window_maximized: false,
         }
     }
 }

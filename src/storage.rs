@@ -227,9 +227,14 @@ pub fn dpapi_decrypt_string(stored: &str) -> Result<String, String> {
         if ok == 0 || out_blob.pbData.is_null() {
             return Err("CryptUnprotectData failed".to_string());
         }
-        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+        let len = out_blob.cbData as usize;
+        let slice = std::slice::from_raw_parts(out_blob.pbData, len);
         let plain = String::from_utf8(slice.to_vec())
             .map_err(|e| format!("dpapi utf8 decode: {e}"));
+        // Zeroize decrypted plaintext buffer before freeing Win32 memory
+        for i in 0..len {
+            std::ptr::write_volatile(out_blob.pbData.add(i), 0u8);
+        }
         LocalFree(out_blob.pbData as *mut _);
         plain
     }
@@ -323,7 +328,8 @@ pub(crate) fn normalize_loaded_settings(mut s: AppSettings) -> (AppSettings, boo
             if let Ok(plain) = dpapi_decrypt_string(&s.translator_api_key) {
                 s.translator_api_key = plain;
             } else {
-                // Keep raw dpapi:... blob untouched so portable transfer across PCs does not wipe it
+                // Do not leak raw dpapi:v1:... ciphertext into runtime memory/UI/API calls
+                s.translator_api_key.clear();
                 needs_resave = false;
             }
         } else {
@@ -333,6 +339,71 @@ pub(crate) fn normalize_loaded_settings(mut s: AppSettings) -> (AppSettings, boo
     (s, needs_resave)
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+pub struct EcosystemProfile {
+    pub theme: String,
+    pub accent: String,
+    pub font: String,
+    pub language: String,
+    pub scale: String,
+    pub updated_by: String,
+    pub updated_at: String,
+}
+
+pub fn ecosystem_profile_path() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let dir = PathBuf::from(appdata).join("STORM");
+        let _ = fs::create_dir_all(&dir);
+        return dir.join("ecosystem_profile.json");
+    }
+    app_data_dir().join("ecosystem_profile.json")
+}
+
+pub fn load_ecosystem_profile_from(path: &Path) -> Option<EcosystemProfile> {
+    if !path.is_file() {
+        return None;
+    }
+    let txt = read_text_bom_safe(path).ok()?;
+    serde_json::from_str::<EcosystemProfile>(&txt).ok()
+}
+
+pub fn merge_ecosystem_profile(s: &mut AppSettings, prof: &EcosystemProfile) {
+    let valid_themes = ["midnight", "night", "dark", "day", "fantasy", "cyberpunk", "warhammer", "elemental", "storm"];
+    if valid_themes.contains(&prof.theme.as_str()) {
+        s.theme = prof.theme.clone();
+    }
+    if prof.accent.starts_with('#') && prof.accent.len() == 7 {
+        s.accent = prof.accent.to_ascii_uppercase();
+    }
+    if !prof.font.trim().is_empty() {
+        s.font = prof.font.clone();
+    }
+    if !prof.language.trim().is_empty() {
+        s.language = prof.language.clone();
+    }
+    if !prof.scale.trim().is_empty() {
+        s.scale = prof.scale.clone();
+    }
+}
+
+pub fn save_ecosystem_profile_to(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let prof = EcosystemProfile {
+        theme: settings.theme.clone(),
+        accent: settings.accent.clone(),
+        font: settings.font.clone(),
+        language: settings.language.clone(),
+        scale: settings.scale.clone(),
+        updated_by: "STORM TRANSLATE GAMES AGENT".to_string(),
+        updated_at: Utc::now().to_rfc3339(),
+    };
+    let json = serde_json::to_string_pretty(&prof).map_err(|e| e.to_string())?;
+    write_atomic_bytes(path, json.as_bytes())
+}
+
 pub fn load_settings() -> AppSettings {
     let p = settings_path();
     let bak = p.with_file_name("settings.json.bak");
@@ -340,7 +411,12 @@ pub fn load_settings() -> AppSettings {
         match read_text_bom_safe(&p) {
             Ok(txt) => match serde_json::from_str::<AppSettings>(&txt) {
                 Ok(parsed) => {
-                    let (s, needs_resave) = normalize_loaded_settings(parsed);
+                    let (mut s, needs_resave) = normalize_loaded_settings(parsed);
+                    if s.sync_ecosystem_profile {
+                        if let Some(prof) = load_ecosystem_profile_from(&ecosystem_profile_path()) {
+                            merge_ecosystem_profile(&mut s, &prof);
+                        }
+                    }
                     if needs_resave {
                         let _ = save_settings(&s);
                     }
@@ -364,15 +440,17 @@ pub fn load_settings() -> AppSettings {
             }
         }
     }
-    AppSettings::default()
+    let mut s = AppSettings::default();
+    if s.sync_ecosystem_profile {
+        if let Some(prof) = load_ecosystem_profile_from(&ecosystem_profile_path()) {
+            merge_ecosystem_profile(&mut s, &prof);
+        }
+    }
+    s
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let p = settings_path();
-    if p.is_file() {
-        let bak = p.with_file_name("settings.json.bak");
-        let _ = fs::copy(&p, &bak);
-    }
     let mut disk = settings.clone();
     if disk.translator_api_key == API_KEY_SENTINEL {
         disk.translator_api_key.clear();
@@ -381,7 +459,14 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
         disk.translator_api_key = dpapi_encrypt_string(&disk.translator_api_key)?;
     }
     let json = serde_json::to_string_pretty(&disk).map_err(|e| e.to_string())?;
-    write_atomic_bytes(&p, json.as_bytes())
+    write_atomic_bytes(&p, json.as_bytes())?;
+    // Keep settings.json.bak synced with encrypted payload (never retain stale plaintext keys)
+    let bak = p.with_file_name("settings.json.bak");
+    let _ = write_atomic_bytes(&bak, json.as_bytes());
+    if settings.sync_ecosystem_profile {
+        let _ = save_ecosystem_profile_to(&ecosystem_profile_path(), settings);
+    }
+    Ok(())
 }
 
 pub fn load_history() -> Vec<HistoryEntry> {
@@ -416,6 +501,35 @@ pub fn load_session_snapshot(path: &Path) -> Result<AuditSession, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ecosystem_profile_roundtrip_and_merge() {
+        let tmp = std::env::temp_dir().join(format!("stga_eco_test_{}.json", std::process::id()));
+        let mut src = AppSettings::default();
+        src.theme = "storm".to_string();
+        src.accent = "#06B6D4".to_string();
+        src.font = "Manrope".to_string();
+        src.language = "ja".to_string();
+        src.scale = "115".to_string();
+        save_ecosystem_profile_to(&tmp, &src).expect("save eco");
+        let loaded = load_ecosystem_profile_from(&tmp).expect("load eco");
+        let mut dst = AppSettings::default();
+        merge_ecosystem_profile(&mut dst, &loaded);
+        assert_eq!(dst.theme, "storm");
+        assert_eq!(dst.accent, "#06B6D4");
+        assert_eq!(dst.font, "Manrope");
+        assert_eq!(dst.language, "ja");
+        assert_eq!(dst.scale, "115");
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn dpapi_corrupt_blob_does_not_leak_raw_prefix() {
+        let mut s = AppSettings::default();
+        s.translator_api_key = "dpapi:v1:NOT_VALID_BASE64!!!".to_string();
+        let (norm, _) = normalize_loaded_settings(s);
+        assert!(norm.translator_api_key.is_empty(), "corrupt dpapi blob must not leak into runtime key");
+    }
 
     #[test]
     fn win32_lang_id_maps_all_16_and_falls_back_to_en() {

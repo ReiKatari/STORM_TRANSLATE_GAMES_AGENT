@@ -578,8 +578,8 @@ pub fn verify_authenticode(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Security::WinTrust::{
         WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
-        WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
-        WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+        WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_REVOKE_WHOLECHAIN,
+        WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
     };
     let wide: Vec<u16> = OsStr::new(path).encode_wide().chain(Some(0)).collect();
     let mut file_info = WINTRUST_FILE_INFO {
@@ -594,7 +594,7 @@ pub fn verify_authenticode(path: &Path) -> bool {
         pPolicyCallbackData: std::ptr::null_mut(),
         pSIPClientData: std::ptr::null_mut(),
         dwUIChoice: WTD_UI_NONE,
-        fdwRevocationChecks: WTD_REVOKE_NONE,
+        fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
         dwUnionChoice: WTD_CHOICE_FILE,
         Anonymous: WINTRUST_DATA_0 {
             pFile: &mut file_info,
@@ -622,7 +622,32 @@ pub fn verify_authenticode(path: &Path) -> bool {
         );
     }
     if status != 0 {
-        return false;
+        // Offline revocation fallback only (still verifies full cryptographic signature + pinned thumbprint)
+        let mut offline_td = WINTRUST_DATA {
+            cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+            pPolicyCallbackData: std::ptr::null_mut(),
+            pSIPClientData: std::ptr::null_mut(),
+            dwUIChoice: WTD_UI_NONE,
+            fdwRevocationChecks: WTD_REVOKE_NONE,
+            dwUnionChoice: WTD_CHOICE_FILE,
+            Anonymous: WINTRUST_DATA_0 { pFile: &mut file_info },
+            dwStateAction: WTD_STATEACTION_VERIFY,
+            hWVTStateData: std::ptr::null_mut(),
+            pwszURLReference: std::ptr::null_mut(),
+            dwProvFlags: 0,
+            dwUIContext: 0,
+            pSignatureSettings: std::ptr::null_mut(),
+        };
+        let status_off = unsafe {
+            WinVerifyTrust(std::ptr::null_mut(), &mut action, &mut offline_td as *mut _ as *mut _)
+        };
+        offline_td.dwStateAction = WTD_STATEACTION_CLOSE;
+        unsafe {
+            let _ = WinVerifyTrust(std::ptr::null_mut(), &mut action, &mut offline_td as *mut _ as *mut _);
+        }
+        if status_off != 0 {
+            return false;
+        }
     }
     verify_signer_is_storm_team(&wide)
 }
@@ -630,10 +655,12 @@ pub fn verify_authenticode(path: &Path) -> bool {
 #[cfg(target_os = "windows")]
 fn verify_signer_is_storm_team(wide_path: &[u16]) -> bool {
     use windows_sys::Win32::Security::Cryptography::{
-        CertCloseStore, CertEnumCertificatesInStore, CertGetNameStringW, CryptMsgClose,
-        CryptQueryObject, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
-        CERT_QUERY_FORMAT_FLAG_BINARY, CERT_QUERY_OBJECT_FILE,
+        CertCloseStore, CertEnumCertificatesInStore, CertGetCertificateContextProperty,
+        CertGetNameStringW, CryptMsgClose, CryptQueryObject, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+        CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_BINARY,
+        CERT_QUERY_OBJECT_FILE, CERT_SHA1_HASH_PROP_ID,
     };
+    const EXPECTED_THUMBPRINT: &str = "D996584B7CA0B17D2A348D321D06F1071CA46E58";
     let mut store: windows_sys::Win32::Security::Cryptography::HCERTSTORE = std::ptr::null_mut();
     let mut msg: *mut std::ffi::c_void = std::ptr::null_mut();
     let ok = unsafe {
@@ -678,8 +705,23 @@ fn verify_signer_is_storm_team(wide_path: &[u16]) -> bool {
         if n > 1 {
             let name = String::from_utf16_lossy(&buf[..(n as usize - 1)]);
             if name.trim().eq_ignore_ascii_case("STORM TEAM") {
-                matched = true;
-                break;
+                let mut hash = [0u8; 20];
+                let mut hlen: u32 = hash.len() as u32;
+                let hok = unsafe {
+                    CertGetCertificateContextProperty(
+                        cert,
+                        CERT_SHA1_HASH_PROP_ID,
+                        hash.as_mut_ptr().cast(),
+                        &mut hlen,
+                    )
+                };
+                if hok != 0 && hlen == 20 {
+                    let hex: String = hash.iter().map(|b| format!("{b:02X}")).collect();
+                    if hex == EXPECTED_THUMBPRINT {
+                        matched = true;
+                        break;
+                    }
+                }
             }
         }
     }
@@ -697,7 +739,7 @@ fn verify_signer_is_storm_team(wide_path: &[u16]) -> bool {
 
 #[cfg(not(target_os = "windows"))]
 pub fn verify_authenticode(_path: &Path) -> bool {
-    true
+    false
 }
 
 pub fn download_and_verify_installer<F>(
@@ -750,7 +792,11 @@ where
             return Err("SHA-256 verification failed for downloaded installer".to_string());
         }
         let safe_name = crate::deconstructor::sanitize_archive_filename(asset_name);
-        let dest = std::env::temp_dir().join(safe_name);
+        let stage_dir = crate::storage::app_data_dir()
+            .join("updates")
+            .join(format!("upd_{}_{}", std::process::id(), chrono::Utc::now().timestamp_millis()));
+        let _ = std::fs::create_dir_all(&stage_dir);
+        let dest = stage_dir.join(safe_name);
         let mut f = File::create(&dest).map_err(|e| format!("create installer tmp: {e}"))?;
         f.write_all(&bytes)
             .map_err(|e| format!("write installer tmp: {e}"))?;
