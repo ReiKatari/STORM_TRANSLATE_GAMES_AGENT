@@ -1050,588 +1050,7 @@ where
     )
     .unwrap_or_else(|_| "[]".to_string());
 
-    let py_code = r##"
-import sys, os, re, json, shutil, tempfile, subprocess
-tools_dir = sys.argv[1]
-with open(sys.argv[2], "r", encoding="utf-8") as _f:
-    items = json.load(_f)
-sys.path.insert(0, tools_dir)
-
-try:
-    import numpy as np
-    from PIL import Image
-except Exception as e:
-    print(json.dumps({"error": str(e), "stats": {}, "issues": []}, ensure_ascii=False))
-    sys.exit(0)
-
-# Import STORM linguistic filters if available
-PROTECTED_TERMS = {
-    "START", "SELECT", "ESC", "ESCAPE", "HOME", "CAPTURE", "SHARE", "OPTIONS",
-    "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "LT", "RT", "LB", "RB",
-    "L1", "L2", "L3", "R1", "R2", "R3", "DPAD",
-    "NINTENDO", "SEGA", "SONY", "PLAYSTATION", "MICROSOFT", "XBOX",
-    "CAPCOM", "KONAMI", "SQUARE", "ENIX", "BANDAI", "NAMCO", "TECMO", "TAITO",
-    "SNK", "ATLUS", "HUDSON", "SUNSOFT", "FALCOM", "STORM", "TEAM", "TM",
-    "INC", "LTD", "CO", "CORP", "COPYRIGHT", "LICENSED", "TRADEMARK", "RIGHTS", "RESERVED",
-    "AMERICA", "USA", "EUR", "JPN", "PAL", "NTSC", "DOS", "VGA", "EGA", "CGA", "MIDI", "CD",
-}
-MANDATORY_HUD = {
-    "HP", "MP", "SP", "LP", "AP", "TP", "EP", "BP", "FP", "DP", "CP", "XP",
-    "FD", "FS", "GP", "PP", "WP", "LV", "LVL", "EXP", "ATK", "DEF", "STR", "DEX",
-    "INT", "VIT", "AGI", "LUK", "MAG", "RES", "SPD", "POW", "WIS", "CRT", "DMG",
-}
-MANDATORY_UI = {
-    "PAUSE", "PAUSED", "MENU", "SAVE", "LOAD", "STATUS", "ITEM", "ITEMS",
-    "EQUIP", "MAGIC", "SKILL", "SKILLS", "HELP", "QUIT", "EXIT", "SHOP",
-    "CONTINUE", "MISSION", "VICTORY", "DEFEAT", "SETTINGS", "MAP",
-    "GAME", "OVER", "GAMEOVER", "STAGE", "LEVEL", "CLEAR", "COMPLETE",
-    "RETRY", "WARNING", "LOADING", "FINISH", "PERFECT", "OPTIONS",
-}
-_scanner = None
-try:
-    import storm_texture_ocr_scanner as _sc
-    _scanner = _sc
-    PROTECTED_TERMS = set(getattr(_sc, "PROTECTED_TERMS", PROTECTED_TERMS))
-    MANDATORY_HUD = set(getattr(_sc, "MANDATORY_LOCALIZED_HUD_STATS", MANDATORY_HUD))
-    MANDATORY_UI = set(getattr(_sc, "MANDATORY_LOCALIZED_UI_BANNERS", MANDATORY_UI))
-except Exception:
-    pass
-
-_MORPH = getattr(_scanner, "_MORPH", None)
-
-def run_winrt_ocr_batch(img_items):
-    tmp = tempfile.mkdtemp(prefix="storm_ocr_")
-    try:
-        payload = []
-        for it in img_items:
-            p = it["path"]
-            if not os.path.isfile(p):
-                continue
-            try:
-                im = Image.open(p).convert("RGB")
-            except Exception:
-                continue
-            w, h = im.size
-            if w < 16 or h < 16:
-                continue
-            scale = 3 if max(w, h) <= 400 else (2 if max(w, h) <= 800 else 1)
-            if scale > 1:
-                up = im.resize((w * scale, h * scale), Image.NEAREST)
-            else:
-                up = im
-            up_p = os.path.join(tmp, f"{it['id']}.png")
-            up.save(up_p)
-            payload.append({
-                "id": it["id"], "name": it.get("name", os.path.basename(p)),
-                "path": p, "up": up_p, "scale": scale, "w": w, "h": h,
-            })
-        if not payload:
-            return {}
-
-        ps_code = r'''
-param([string]$JsonPath)
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
-$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
-$null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime]
-$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Await($op, $t) {
-    $net = $asTaskGeneric.MakeGenericMethod($t).Invoke($null, @($op))
-    $net.Wait(-1) | Out-Null
-    return $net.Result
-}
-$avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
-$ruLang = $avail | Where-Object { $_.LanguageTag -like 'ru*' } | Select-Object -First 1
-$enLang = $avail | Where-Object { $_.LanguageTag -like 'en*' } | Select-Object -First 1
-$jaLang = $avail | Where-Object { $_.LanguageTag -like 'ja*' } | Select-Object -First 1
-$ruOcr = if ($ruLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ruLang) } else { $null }
-$enOcr = if ($enLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($enLang) } else { $null }
-$jaOcr = if ($jaLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($jaLang) } else { $null }
-function ExtractLines($ocr, $bmp, $scale) {
-    $out = @()
-    if (-not $ocr) { return $out }
-    $res = Await ($ocr.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-    foreach ($ln in $res.Lines) {
-        $words = @()
-        $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
-        foreach ($w in $ln.Words) {
-            $r = $w.BoundingRect
-            $wx = [int][math]::Floor($r.X / $scale)
-            $wy = [int][math]::Floor($r.Y / $scale)
-            $ww = [int][math]::Max(1, [math]::Ceiling($r.Width / $scale))
-            $wh = [int][math]::Max(1, [math]::Ceiling($r.Height / $scale))
-            if ($wx -lt $minX) { $minX = $wx }
-            if ($wy -lt $minY) { $minY = $wy }
-            if (($wx + $ww) -gt $maxX) { $maxX = $wx + $ww }
-            if (($wy + $wh) -gt $maxY) { $maxY = $wy + $wh }
-            $words += @{ text = $w.Text; x = $wx; y = $wy; w = $ww; h = $wh }
-        }
-        if ($words.Count -gt 0) {
-            $out += @{ text = $ln.Text; x = $minX; y = $minY; w = [math]::Max(1, $maxX - $minX); h = [math]::Max(1, $maxY - $minY); words = $words }
-        }
-    }
-    return $out
-}
-$items = Get-Content -Raw -Encoding UTF8 $JsonPath | ConvertFrom-Json
-$results = @()
-foreach ($it in $items) {
-    try {
-        $sf = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($it.up)) ([Windows.Storage.StorageFile])
-        $st = Await ($sf.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-        $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($st)) ([Windows.Graphics.Imaging.BitmapDecoder])
-        $bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-        $st.Dispose()
-        $results += @{
-            id = $it.id
-            ru_lines = @(ExtractLines $ruOcr $bmp $it.scale)
-            en_lines = @(ExtractLines $enOcr $bmp $it.scale)
-            ja_lines = @(ExtractLines $jaOcr $bmp $it.scale)
-        }
-    } catch {
-        $results += @{ id = $it.id; ru_lines = @(); en_lines = @(); ja_lines = @() }
-    }
-}
-$results | ConvertTo-Json -Depth 7 -Compress
-'''
-        ps_file = os.path.join(tmp, "ocr.ps1")
-        j_file = os.path.join(tmp, "in.json")
-        with open(ps_file, "w", encoding="utf-8") as f:
-            f.write(ps_code)
-        with open(j_file, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False)
-
-        kw = {}
-        if sys.platform == "win32":
-            si = subprocess.STARTUPINFO()
-            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            si.wShowWindow = 0
-            kw["startupinfo"] = si
-            kw["creationflags"] = 0x08000000 | 0x00004000
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps_file, "-JsonPath", j_file],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, **kw
-        )
-        raw = proc.stdout.strip()
-        if not raw:
-            return {}
-        arr = json.loads(raw)
-        if isinstance(arr, dict):
-            arr = [arr]
-        return {entry["id"]: entry for entry in arr if isinstance(entry, dict) and "id" in entry}
-    except Exception:
-        return {}
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-def luma_arr(rgb):
-    return 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
-
-def rel_lum(rgb):
-    s = rgb.astype(np.float64) / 255.0
-    lin = np.where(s <= 0.03928, s / 12.92, ((s + 0.055) / 1.055) ** 2.4)
-    return 0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]
-
-def wcag_ratio(l1, l2):
-    hi, lo = max(float(l1), float(l2)), min(float(l1), float(l2))
-    return (hi + 0.05) / (lo + 0.05)
-
-NON_RU_CYR = set("ЈјїєґЇЄҐІіЎў")
-
-def is_clean_ocr_token(txt):
-    t = txt.strip()
-    if not t:
-        return False
-    # Reject tile/wall repeating hallucinations (e.g. ГГГГ, IIII, ====)
-    if re.search(r"(.)\1\1\1", t):
-        return False
-    # Reject stray non-Russian Cyrillic letters from pixel walls (e.g. ЈГГГГјэ,г)
-    if any(ch in NON_RU_CYR for ch in t):
-        return False
-    alnum = re.sub(r"[^A-Za-zА-Яа-яЁё0-9\u3040-\u30FF\u4E00-\u9FFF]", "", t)
-    if not alnum:
-        return False
-    # At least one real letter or CJK char
-    alpha = [c for c in alnum if c.isalpha()]
-    if not alpha:
-        return False
-    return True
-
-def is_real_word_text(txt):
-    t = re.sub(r"[^A-Za-zА-Яа-яЁё\u3040-\u30FF\u4E00-\u9FFF]", "", txt)
-    if len(t) < 2:
-        return False
-    if re.search(r"(.)\1\1", t):
-        return False
-    if any(ch in NON_RU_CYR for ch in t):
-        return False
-    if re.search(r"[\u3040-\u30FF\u4E00-\u9FFF]{2,}", t):
-        return True
-    low = t.lower()
-    if re.fullmatch(r"[а-яё]+", low):
-        if len(low) >= 3 and not any(v in low for v in "аеёиоуыэюя"):
-            return low.upper() in {"ВВОД", "МАКС", "МИН", "ВКЛ", "ВЫКЛ"}
-        if _MORPH is not None and len(low) >= 3:
-            if any(p.is_known for p in _MORPH.parse(low)):
-                return True
-        # Require reasonable vowel share for unknown proper nouns
-        vc = sum(1 for c in low if c in "аеёиоуыэюя")
-        return len(low) >= 2 and vc >= 1 and (vc / len(low)) >= 0.2
-    if re.fullmatch(r"[a-z]+", low):
-        up = t.upper()
-        if up in PROTECTED_TERMS or up in MANDATORY_HUD or up in MANDATORY_UI:
-            return True
-        if len(low) >= 3 and not any(v in low for v in "aeiouy"):
-            return False
-        vc = sum(1 for c in low if c in "aeiouy")
-        return len(low) >= 2 and vc >= 1 and (vc / len(low)) >= 0.22
-    return False
-
-def has_bimodal_ink(lum, x, y, w, h):
-    H, W = lum.shape
-    x0, y0 = max(0, x), max(0, y)
-    x1, y1 = min(W, x + w), min(H, y + h)
-    if x1 - x0 < 3 or y1 - y0 < 3:
-        return False
-    crop = lum[y0:y1, x0:x1]
-    p08, p92 = float(np.percentile(crop, 8)), float(np.percentile(crop, 92))
-    if (p92 - p08) < 32.0:
-        return False
-    mid = 0.5 * (p08 + p92)
-    fg_frac = float(np.mean(crop > mid))
-    return 0.04 <= fg_frac <= 0.90
-
-def box_overlap_frac(a, b):
-    ax0, ay0, ax1, ay1 = a["x"], a["y"], a["x"] + a["w"], a["y"] + a["h"]
-    bx0, by0, bx1, by1 = b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"]
-    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
-    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
-    if ix1 <= ix0 or iy1 <= iy0:
-        return 0.0
-    inter = float((ix1 - ix0) * (iy1 - iy0))
-    area_a = float(max(1, (ax1 - ax0) * (ay1 - ay0)))
-    return inter / area_a
-
-def verify_lines(lines, lum):
-    verified = []
-    for ln in lines:
-        vwords = []
-        for wd in ln.get("words", []):
-            if is_clean_ocr_token(wd["text"]) and has_bimodal_ink(lum, wd["x"], wd["y"], wd["w"], wd["h"]):
-                vwords.append(wd)
-        if not vwords:
-            continue
-        has_real = any(is_real_word_text(w["text"]) for w in vwords)
-        if has_real or len(vwords) >= 2:
-            x0 = min(w["x"] for w in vwords)
-            y0 = min(w["y"] for w in vwords)
-            x1 = max(w["x"] + w["w"] for w in vwords)
-            y1 = max(w["y"] + w["h"] for w in vwords)
-            verified.append({
-                "text": " ".join(w["text"] for w in vwords),
-                "x": x0, "y": y0, "w": max(1, x1 - x0), "h": max(1, y1 - y0),
-                "words": vwords,
-            })
-    return verified
-
-EN_COMMON_UI_OK = {"VER", "NO", "ID", "VS", "OK", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII"}
-
-def is_real_english_leak(word_txt, line_text, is_title_or_credits):
-    clean = re.sub(r"[^A-Za-z]", "", word_txt)
-    if len(clean) < 2:
-        return False
-    up = clean.upper()
-    if up in EN_COMMON_UI_OK:
-        return False
-    if up in PROTECTED_TERMS:
-        return False
-    # Ignore brand/copyright lines on title/credits screens
-    line_up = line_text.upper()
-    if is_title_or_credits and (
-        re.search(r"\b(19|20)\d{2}\b", line_up)
-        or any(br in line_up for br in ("KONAMI", "NINTENDO", "SEGA", "CAPCOM", "SONY", "STORM", "TEAM", "COPYRIGHT", "LICENSED"))
-    ):
-        return False
-    # Check UI banner with WinRT I->l/1/| normalization first (e.g. 'CONTlNUE' -> 'CONTINUE')
-    norm_ui = re.sub(r"[l|!1]", "I", word_txt).upper()
-    norm_ui = re.sub(r"[^A-Z]", "", norm_ui)
-    if norm_ui in MANDATORY_UI:
-        return True
-    if _scanner is not None:
-        try:
-            if _scanner.is_russian_homoglyph_word(word_txt, has_cyr_context=True, cyr_words_cnt=5):
-                return False
-            if not _scanner.is_latin_word(word_txt, has_cyr_context=True, cyr_words_cnt=5):
-                return False
-        except Exception:
-            pass
-    if up in MANDATORY_HUD or up in MANDATORY_UI:
-        return True
-    if len(clean) >= 4 and any(v in up for v in "AEIOUY"):
-        # Require at least one common English bigram
-        low = clean.lower()
-        en_bg = ("th","he","in","er","an","re","on","at","en","nd","ti","es","or","te","of","ed","is","it","al","ar","st","to","nt","ng","se","ha","as","ou","io","le","ve","co","me","de","hi","ri","ro","ic","ne","ea","ra","ce","li","ch","ll","be","ma","si","om","ur","ca","el","ta","la","ns","di","fo","ho","pe","ec","pr","no","ct","us","ac","ot","il","tr","ly","nc","et","ut","ss","so","rs","un","lo","wa","ge","ie","wh","ee","wi","em","ad","ol","rt","po","we","na","ul","ni","ts","mo","ow","pa","im","mi","ai","sh","ir","su","id","os","iv","ia","am","fi","ci","vi","pl","ig","tu","ev","ld","ry","mp","fe","bl","ab","gh","ty","op","wo","sa","ay","ex","ke","fr","oo","av","ag","if","ap","gr","od","bo","sp","rd","do","uc","bu")
-        bg_hits = sum(1 for i in range(len(low) - 1) if low[i:i+2] in en_bg)
-        if bg_hits >= max(1, (len(low) - 1) // 2):
-            return True
-    return False
-
-ocr_map = run_winrt_ocr_batch(items)
-issues = []
-with_text_count = 0
-no_text_count = 0
-
-for it in items:
-    sid = it["id"]
-    p = it["path"]
-    name = it.get("name", os.path.basename(p))
-    low_name = name.lower()
-    is_title_like = any(k in low_name for k in ("title", "logo", "credit", "license", "copyright", "legal"))
-    try:
-        rgb = np.array(Image.open(p).convert("RGB"))
-    except Exception:
-        continue
-    H, W = rgb.shape[:2]
-    lum = luma_arr(rgb)
-    rlum = rel_lum(rgb)
-    rec = ocr_map.get(sid, {"ru_lines": [], "en_lines": [], "ja_lines": []})
-
-    ru_lines = verify_lines(rec.get("ru_lines", []), lum)
-    en_lines = verify_lines(rec.get("en_lines", []), lum)
-    ja_lines = verify_lines(rec.get("ja_lines", []), lum)
-
-    all_ru_words = [w for ln in ru_lines for w in ln["words"]]
-    # Only Cyrillic-bearing RU words can suppress overlapping EN OCR detections
-    # (prevents WinRT ru OCR reading 'CONTINUE' as Latin 'CONTlNUE' and hiding the leak!)
-    cyr_ru_words = [w for w in all_ru_words if re.search(r"[А-Яа-яЁё]", w["text"])]
-    # Check if frame genuinely has text
-    has_text = bool(ru_lines or ja_lines)
-    real_en_leaks = []
-    for ln in en_lines:
-        for wd in ln["words"]:
-            if any(box_overlap_frac(wd, rw) >= 0.25 for rw in cyr_ru_words):
-                continue
-            if is_real_english_leak(wd["text"], ln["text"], is_title_like):
-                real_en_leaks.append((wd, ln["text"]))
-                has_text = True
-    if not has_text:
-        # Also allow clean verified EN-only text lines (even if protected like START)
-        if any(is_real_word_text(w["text"]) for ln in en_lines for w in ln["words"]):
-            has_text = True
-
-    if not has_text:
-        no_text_count += 1
-        continue
-    with_text_count += 1
-
-    # 1. SMART-UNTRANSLATED-LATIN (exact OCR bbox, zero overlap with RU text)
-    for wd, ltxt in real_en_leaks:
-        issues.append({
-            "screenshot_id": sid, "path": p, "code": "SMART-UNTRANSLATED-LATIN",
-            "severity": "ERROR", "rule": "#2278",
-            "message": f"Непереведенный английский текст на экране: '{wd['text']}' (строка: '{ltxt[:48]}').",
-            "bbox_px": [wd["x"], wd["y"], wd["w"], wd["h"]],
-            "auditor": "smart_ocr",
-        })
-
-    # 2. SMART-UNTRANSLATED-CJK
-    for ln in ja_lines:
-        jp_hits = re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]{2,}", ln["text"])
-        if jp_hits:
-            issues.append({
-                "screenshot_id": sid, "path": p, "code": "SMART-UNTRANSLATED-CJK",
-                "severity": "ERROR", "rule": "#2227",
-                "message": f"Непереведенный японский/CJK текст на экране: '{jp_hits[0]}'.",
-                "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
-                "auditor": "smart_ocr",
-            })
-
-    # Use verified RU lines (or EN lines if screen has no RU lines) for layout/contrast checks
-    active_lines = ru_lines if ru_lines else en_lines
-    all_words = [w for ln in active_lines for w in ln["words"]]
-
-    # 3. SMART-TEXT-EDGE-CLIP (only on verified OCR words physically touching outer edge)
-    for wd in all_words:
-        if wd["w"] < 6 or wd["h"] < 5:
-            continue
-        side = None
-        if wd["x"] == 0:
-            side = "left"
-        elif wd["x"] + wd["w"] >= W:
-            side = "right"
-        elif wd["y"] == 0:
-            side = "top"
-        elif wd["y"] + wd["h"] >= H:
-            side = "bottom"
-        if side is not None:
-            # Verify contrasting ink actually sits on that outermost edge pixel
-            if side == "left":
-                edge_vals, inner_bg = lum[wd["y"]:wd["y"]+wd["h"], 0], float(np.median(lum[wd["y"]:wd["y"]+wd["h"], min(W-1, 3)]))
-            elif side == "right":
-                edge_vals, inner_bg = lum[wd["y"]:wd["y"]+wd["h"], W-1], float(np.median(lum[wd["y"]:wd["y"]+wd["h"], max(0, W-4)]))
-            elif side == "top":
-                edge_vals, inner_bg = lum[0, wd["x"]:wd["x"]+wd["w"]], float(np.median(lum[min(H-1, 3), wd["x"]:wd["x"]+wd["w"]]))
-            else:
-                edge_vals, inner_bg = lum[H-1, wd["x"]:wd["x"]+wd["w"]], float(np.median(lum[max(0, H-4), wd["x"]:wd["x"]+wd["w"]]))
-            if edge_vals.size > 0 and float(np.max(np.abs(edge_vals - inner_bg))) > 65.0:
-                issues.append({
-                    "screenshot_id": sid, "path": p, "code": "SMART-TEXT-EDGE-CLIP",
-                    "severity": "ERROR", "rule": "#2245",
-                    "message": f"Обрезка текста '{wd['text']}' у края экрана ({side}).",
-                    "bbox_px": [wd["x"], wd["y"], wd["w"], wd["h"]],
-                    "auditor": "smart_ocr",
-                })
-
-    # 4. SMART-TEXT-LOW-CONTRAST (true WCAG on verified OCR word boxes ONLY)
-    for wd in all_words:
-        if wd["w"] < 14 or wd["h"] < 7 or not is_real_word_text(wd["text"]):
-            continue
-        x0, y0 = max(0, wd["x"]), max(0, wd["y"])
-        x1, y1 = min(W, wd["x"] + wd["w"]), min(H, wd["y"] + wd["h"])
-        if x1 - x0 < 10 or y1 - y0 < 6:
-            continue
-        rx0, ry0 = max(0, x0 - 3), max(0, y0 - 3)
-        rx1, ry1 = min(W, x1 + 3), min(H, y1 + 3)
-        ring = rlum[ry0:ry1, rx0:rx1]
-        mask = np.ones(ring.shape, dtype=bool)
-        mask[(y0 - ry0):(y1 - ry0), (x0 - rx0):(x1 - rx0)] = False
-        if not np.any(mask):
-            continue
-        bg_l = float(np.median(ring[mask]))
-        inner = rlum[y0:y1, x0:x1]
-        p05, p95 = float(np.percentile(inner, 5)), float(np.percentile(inner, 95))
-        fg_l = p95 if abs(p95 - bg_l) >= abs(p05 - bg_l) else p05
-        ratio = wcag_ratio(fg_l, bg_l)
-        if ratio < 2.5:
-            issues.append({
-                "screenshot_id": sid, "path": p, "code": "SMART-TEXT-LOW-CONTRAST",
-                "severity": "ERROR" if ratio < 1.9 else "WARNING", "rule": "#2248",
-                "message": f"Низкий контраст текста '{wd['text']}' к фону (WCAG {ratio:.2f}:1 < 4.5:1).",
-                "bbox_px": [x0, y0, x1 - x0, y1 - y0],
-                "auditor": "smart_ocr",
-            })
-
-    # 5. SMART-TEXT-BORDER-COLLISION (strictly verified REAL thin solid UI border line distinct from BOTH sides!)
-    for ln in active_lines:
-        if ln["h"] < 6 or ln["h"] > 28 or ln["w"] < 16:
-            continue
-        x0, y0 = max(0, ln["x"]), max(0, ln["y"])
-        x1, y1 = min(W, ln["x"] + ln["w"]), min(H, ln["y"] + ln["h"])
-        bx0, bx1 = max(0, x0 - 12), min(W, x1 + 12)
-        if bx1 - bx0 < 24:
-            continue
-        # Estimate actual UI background color from left/right padding strips next to the text line
-        pad_strips = []
-        if x0 - bx0 >= 3:
-            pad_strips.append(lum[y0:y1, bx0:x0].ravel())
-        if bx1 - x1 >= 3:
-            pad_strips.append(lum[y0:y1, x1:bx1].ravel())
-        if not pad_strips:
-            continue
-        inner_bg = float(np.median(np.concatenate(pad_strips)))
-        for check_y, outer_y, side in ((y0 - 1, y0 - 4, "top"), (y1, y1 + 3, "bottom")):
-            if check_y < 1 or check_y >= H - 1 or outer_y < 0 or outer_y >= H:
-                continue
-            r_lum = luma_arr(rgb[check_y, bx0:bx1])
-            outer_bg = float(np.median(lum[outer_y, bx0:bx1]))
-            b_med = float(np.median(r_lum))
-            # A REAL border line must be uniform across width AND stand out sharply from BOTH outer_bg AND inner_bg!
-            if float(np.std(r_lum)) < 14.0 and abs(b_med - outer_bg) > 45.0 and abs(b_med - inner_bg) > 45.0:
-                adj_y = y0 if side == "top" else y1 - 1
-                adj_row = lum[adj_y, x0:x1]
-                if float(np.max(np.abs(adj_row - inner_bg))) > 65.0:
-                    issues.append({
-                        "screenshot_id": sid, "path": p, "code": "SMART-TEXT-BORDER-COLLISION",
-                        "severity": "WARNING", "rule": "#2357",
-                        "message": f"Текст '{ln['text'][:32]}' вплотную (0px) касается {side}-рамки окна.",
-                        "bbox_px": [x0, y0, x1 - x0, y1 - y0],
-                        "auditor": "smart_ocr",
-                    })
-
-    # 6. SMART-TEXT-TYPOGRAPHY (space before colon, forbidden long dash)
-    for ln in active_lines:
-        txt = ln["text"]
-        if re.search(r"[А-Яа-яЁёA-Za-z]\s+:", txt):
-            issues.append({
-                "screenshot_id": sid, "path": p, "code": "SMART-TEXT-TYPOGRAPHY",
-                "severity": "WARNING", "rule": "#3011",
-                "message": f"Лишний пробел перед двоеточием в кадре: '{txt[:40]}'.",
-                "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
-                "auditor": "smart_ocr",
-            })
-        if any(d in txt for d in ("\u2014", "\u2013", "\u2012", "\u2015")):
-            issues.append({
-                "screenshot_id": sid, "path": p, "code": "SMART-TEXT-TYPOGRAPHY",
-                "severity": "WARNING", "rule": "#2093",
-                "message": f"Запрещенное длинное тире на экране: '{txt[:40]}'.",
-                "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
-                "auditor": "smart_ocr",
-            })
-
-    # 7. SMART-UNEVEN-LINE-RHYTHM (only across >= 4 column-aligned verified OCR lines)
-    if len(active_lines) >= 4:
-        sorted_lns = sorted(active_lines, key=lambda l: l["y"])
-        col_groups = []
-        for ln in sorted_lns:
-            placed = False
-            for grp in col_groups:
-                if abs(ln["x"] - grp[0]["x"]) <= 8 and abs(ln["h"] - grp[0]["h"]) <= 6:
-                    grp.append(ln)
-                    placed = True
-                    break
-            if not placed:
-                col_groups.append([ln])
-        for grp in col_groups:
-            if len(grp) >= 4:
-                avg_h = sum(l["h"] for l in grp) / len(grp)
-                gaps = []
-                for i in range(len(grp) - 1):
-                    g = grp[i + 1]["y"] - (grp[i]["y"] + grp[i]["h"])
-                    if 0 <= g <= int(avg_h * 1.8):
-                        gaps.append(g)
-                if len(gaps) >= 3 and (max(gaps) - min(gaps)) >= 4:
-                    gy0 = grp[0]["y"]
-                    gy1 = max(l["y"] + l["h"] for l in grp)
-                    gx0 = min(l["x"] for l in grp)
-                    gx1 = max(l["x"] + l["w"] for l in grp)
-                    issues.append({
-                        "screenshot_id": sid, "path": p, "code": "SMART-UNEVEN-LINE-RHYTHM",
-                        "severity": "WARNING", "rule": "#2143",
-                        "message": f"Неровный межстрочный интервал ({min(gaps)}px .. {max(gaps)}px) между {len(grp)} строками.",
-                        "bbox_px": [gx0, gy0, max(1, gx1 - gx0), max(1, gy1 - gy0)],
-                        "auditor": "smart_ocr",
-                    })
-
-    # 8. SMART-OPAQUE-PATCH-OVER-ART (when 1G reference screenshot exists)
-    orig_ref = it.get("orig_ref")
-    if orig_ref and os.path.isfile(orig_ref):
-        try:
-            org = np.array(Image.open(orig_ref).convert("RGB"))
-            if org.shape == rgb.shape:
-                olum = luma_arr(org)
-                for ln in active_lines:
-                    px0, py0 = max(0, ln["x"] - 4), max(0, ln["y"] - 4)
-                    px1, py1 = min(W, ln["x"] + ln["w"] + 4), min(H, ln["y"] + ln["h"] + 4)
-                    if px1 - px0 < 20 or py1 - py0 < 10:
-                        continue
-                    # Compare outer 2px border strip around text box
-                    strip_o = np.concatenate([olum[py0:py0+2, px0:px1].ravel(), olum[py1-2:py1, px0:px1].ravel()])
-                    strip_r = np.concatenate([lum[py0:py0+2, px0:px1].ravel(), lum[py1-2:py1, px0:px1].ravel()])
-                    if float(np.var(strip_o)) > 450.0 and float(np.var(strip_r)) < 12.0:
-                        issues.append({
-                            "screenshot_id": sid, "path": p, "code": "SMART-OPAQUE-PATCH-OVER-ART",
-                            "severity": "WARNING", "rule": "#2451",
-                            "message": f"Под текстом '{ln['text'][:32]}' обнаружена однотонная заплатка поверх текстуры 1G.",
-                            "bbox_px": [px0, py0, px1 - px0, py1 - py0],
-                            "auditor": "smart_ocr",
-                        })
-        except Exception:
-            pass
-
-print(json.dumps({
-    "stats": {"total": len(items), "with_text": with_text_count, "no_text": no_text_count, "issues": len(issues)},
-    "issues": issues,
-}, ensure_ascii=False))
-"##;
+    let py_code = SMART_VISUAL_OCR_SCRIPT;
 
     let run_id = format!(
         "storm_vis_{}_{}",
@@ -1770,9 +1189,812 @@ where
 }
 
 
+pub(crate) const SMART_VISUAL_OCR_SCRIPT: &str = r##"
+import sys, os, re, json, shutil, tempfile, subprocess
+
+PROTECTED_TERMS = {
+    "START", "SELECT", "ESC", "ESCAPE", "HOME", "CAPTURE", "SHARE",
+    "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "LT", "RT", "LB", "RB",
+    "L1", "L2", "L3", "R1", "R2", "R3", "DPAD",
+    "NINTENDO", "SEGA", "SONY", "PLAYSTATION", "MICROSOFT", "XBOX",
+    "CAPCOM", "KONAMI", "SQUARE", "ENIX", "BANDAI", "NAMCO", "TECMO", "TAITO",
+    "SNK", "ATLUS", "HUDSON", "SUNSOFT", "FALCOM", "STORM", "TEAM", "TM",
+    "INC", "LTD", "CO", "CORP", "COPYRIGHT", "LICENSED", "TRADEMARK", "RIGHTS", "RESERVED",
+    "AMERICA", "USA", "EUR", "JPN", "PAL", "NTSC", "DOS", "VGA", "EGA", "CGA", "MIDI", "CD",
+}
+MANDATORY_HUD = {
+    "HP", "MP", "SP", "LP", "AP", "TP", "EP", "BP", "FP", "DP", "CP", "XP",
+    "FD", "FS", "GP", "PP", "WP", "LV", "LVL", "EXP", "ATK", "DEF", "STR", "DEX",
+    "INT", "VIT", "AGI", "LUK", "MAG", "RES", "SPD", "POW", "WIS", "CRT", "DMG",
+}
+MANDATORY_UI = {
+    "PAUSE", "PAUSED", "MENU", "SAVE", "LOAD", "STATUS", "ITEM", "ITEMS",
+    "EQUIP", "MAGIC", "SKILL", "SKILLS", "HELP", "QUIT", "EXIT", "SHOP",
+    "CONTINUE", "MISSION", "VICTORY", "DEFEAT", "SETTINGS", "MAP",
+    "GAME", "OVER", "GAMEOVER", "STAGE", "LEVEL", "CLEAR", "COMPLETE",
+    "RETRY", "WARNING", "LOADING", "FINISH", "PERFECT", "OPTIONS", "OPTION", "PRESS",
+}
+REAL_EN_GAME_WORDS = {
+    "MINI", "MINT", "MINE", "TIME", "LINE", "NINE", "FINE", "WINE", "PINE",
+    "MENU", "OPEN", "ITEM", "EXIT", "NEXT", "TEXT", "COIN", "UNIT", "INTO",
+    "HINT", "LINK", "PINK", "SINK", "MAIN", "PAIN", "RAIN", "GAIN", "ICON",
+    "PRESS", "PLAY", "NEW", "OLD", "YES", "OFF", "SAVE", "LOAD", "GAME", "OVER",
+}
+RU_COMMON_HOMOGLYPH_WORDS = {
+    "ПЕРЕВОД", "НАЖМИ", "НАЖМИТЕ", "ВЫХОД", "ВХОД", "ГОРОД", "КОД", "ХОД",
+    "ПРОДОЛЖИТЬ", "НАЧАТЬ", "НОВАЯ", "ЗАГРУЗИТЬ", "СОХРАНИТЬ", "НАСТРОЙКИ",
+    "ПАРАМЕТРЫ", "ТИТРЫ", "АВТОРЫ", "ТОЧКА", "ЛАГРАНЖА", "ИГРА", "ИГРОК",
+    "ГЕРОЙ", "ВРАГ", "БОЙ", "УРОН", "ЗАЩИТА", "АТАКА", "ОРУЖИЕ", "БРОНЯ",
+    "МАГИЯ", "ПРЕДМЕТЫ", "СНАРЯЖЕНИЕ", "МЕНЮ", "ПАУЗА", "ЗВУК", "МУЗЫКА",
+    "ЭКРАН", "ОКНО", "ВЕРСИЯ", "ДАЛЕЕ", "НАЗАД", "ВЫБОР", "ОЧКИ", "УРОВЕНЬ",
+    "ОПЫТ", "ЖИЗНИ", "ДЕНЬГИ", "ПОБЕДА", "ПОРАЖЕНИЕ", "КОНЕЦ", "ПРОМАХ",
+    "БЛОК", "КРИТ", "МИМО", "СТОП", "СТАРТ", "ТЕСТ", "БОСС", "ЗОНА", "КАРТА",
+    "ТОРГ", "СИЛА", "ОГНЯ", "ВОДА", "ОГОНЬ", "ТЬМА", "МОЛНИЯ", "РЕЖИМ",
+    "ВЕЩИ", "ТЕХНИКИ", "МАКС", "ПРОЙДЕН", "ПРОЙДЕНО", "ОКОНЧЕНА", "МЕТКА", "МОНСТРА",
+}
+_BASE_CYR_MAP = str.maketrans({
+    "a": "а", "b": "в", "c": "с", "e": "е", "k": "к", "m": "м",
+    "n": "п", "o": "о", "p": "р", "r": "г", "t": "т", "u": "и",
+    "w": "м", "x": "х", "y": "у",
+    "A": "А", "B": "В", "C": "С", "E": "Е", "H": "Н", "K": "К",
+    "M": "М", "O": "О", "P": "Р", "T": "Т", "X": "Х", "Y": "У",
+    "I": "И", "N": "И", "L": "Ц", "W": "М", "D": "Д",
+    "0": "О", "3": "З", "4": "Ч", "6": "Б",
+})
+_AMBIG_CYR_MAP = {
+    "n": ("п", "д", "л"),
+    "N": ("и", "п", "н"),
+    "X": ("х", "ж"),
+    "x": ("х", "ж"),
+    "u": ("и", "й", "ц", "у"),
+    "U": ("и", "ц", "у"),
+    "D": ("д", "о"),
+    "r": ("г", "т"),
+    "A": ("а", "д", "л"),
+    "b": ("ь", "в", "б"),
+    "l": ("л", "д", "и"),
+    "I": ("и", "л", "п"),
+    "W": ("ш", "щ", "м"),
+    "w": ("ш", "щ", "м"),
+    "m": ("т", "м", "ш"),
+    "4": ("ч",),
+}
+
+_scanner = None
+_MORPH = None
+
+def _init_scanner(tools_dir):
+    global _scanner, _MORPH, PROTECTED_TERMS, MANDATORY_HUD, MANDATORY_UI
+    if tools_dir and tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    try:
+        import storm_texture_ocr_scanner as _sc
+        _scanner = _sc
+        MANDATORY_HUD = set(getattr(_sc, "MANDATORY_LOCALIZED_HUD_STATS", MANDATORY_HUD)) | MANDATORY_HUD
+        MANDATORY_UI = set(getattr(_sc, "MANDATORY_LOCALIZED_UI_BANNERS", MANDATORY_UI)) | MANDATORY_UI
+        PROTECTED_TERMS = (set(getattr(_sc, "PROTECTED_TERMS", PROTECTED_TERMS)) | PROTECTED_TERMS) - MANDATORY_UI - MANDATORY_HUD
+        _MORPH = getattr(_sc, "_MORPH", None)
+    except Exception:
+        pass
+
+def decode_cyrillic_homoglyph_word(word_txt):
+    """If an OCR Latin/digit token is a retro pixel-font Russian word (e.g. 'nEPEBOn' -> 'ПЕРЕВОД',
+    'rOPOn' -> 'ГОРОД', 'BblXOn' -> 'ВЫХОД', 'HAXMU' -> 'НАЖМИ'), return the recovered Cyrillic word."""
+    raw = re.sub(r"[^A-Za-z0-9А-Яа-яЁё]", "", word_txt)
+    if len(raw) < 3:
+        return None
+    up = re.sub(r"[^A-Za-z]", "", raw).upper()
+    if up in REAL_EN_GAME_WORDS or up in MANDATORY_UI or up in MANDATORY_HUD or up in PROTECTED_TERMS:
+        return None
+    variants = [raw]
+    if "bl" in raw:
+        variants.append(raw.replace("bl", "ы"))
+    if "w" in raw:
+        variants.append(raw.replace("w", "ни"))
+    cands = []
+    seen = set()
+    for var in variants:
+        partials = [""]
+        ok = True
+        for ch in var:
+            if ch in _AMBIG_CYR_MAP:
+                opts = _AMBIG_CYR_MAP[ch]
+            else:
+                mch = ch.translate(_BASE_CYR_MAP).lower()
+                if not re.fullmatch(r"[а-яё]", mch):
+                    ok = False
+                    break
+                opts = (mch,)
+            nxt = []
+            for pref in partials:
+                for opt in opts:
+                    nxt.append(pref + opt)
+                    if len(nxt) >= 64:
+                        break
+                if len(nxt) >= 64:
+                    break
+            partials = nxt
+        if not ok:
+            continue
+        for pword in partials:
+            if pword not in seen:
+                seen.add(pword)
+                cands.append(pword)
+    for cand in cands:
+        if cand.upper() in RU_COMMON_HOMOGLYPH_WORDS:
+            return cand.upper()
+    if _MORPH is not None:
+        has_ocr_shape = (
+            (any(c.isdigit() for c in raw) and any(c.isalpha() for c in raw))
+            or (any(c.islower() for c in raw) and any(c.isupper() for c in raw[1:]))
+            or (len(raw) >= 4 and all(c in "ABCEHKMOPTXYINULDaecopxyrnub" for c in raw))
+        )
+        if has_ocr_shape:
+            for cand in cands:
+                if len(cand) >= 4 and any(p.is_known for p in _MORPH.parse(cand)):
+                    return cand.upper()
+    return None
+
+def has_impossible_english_ocr_case(word_txt):
+    """Detect retro 8x8 pixel-font Cyrillic-as-Latin casing impossible in real English UI text
+    (e.g. 'nEPEBOn', 'rOPOn', 'BblXOn', 'w0HcTpa'). Called AFTER MANDATORY_UI l/1->I check."""
+    raw = re.sub(r"[^A-Za-z0-9]", "", word_txt)
+    if len(raw) < 4:
+        return False
+    if re.search(r"[a-z][A-Z]{2,}", raw):
+        return True
+    if re.search(r"[A-Z]{2,}[a-z]+[A-Z]", raw):
+        return True
+    if any(c.isdigit() for c in raw) and any(c.isalpha() for c in raw):
+        return True
+    return False
+
+def run_winrt_ocr_batch(img_items):
+    tmp = tempfile.mkdtemp(prefix="storm_ocr_")
+    try:
+        payload = []
+        for it in img_items:
+            p = it["path"]
+            if not os.path.isfile(p):
+                continue
+            try:
+                im = Image.open(p).convert("RGB")
+            except Exception:
+                continue
+            w, h = im.size
+            if w < 16 or h < 16:
+                continue
+            scale = 4 if max(w, h) <= 400 else (2 if max(w, h) <= 800 else 1)
+            if scale > 1:
+                up = im.resize((w * scale, h * scale), Image.NEAREST)
+            else:
+                up = im
+            up_p = os.path.join(tmp, f"{it['id']}.png")
+            up.save(up_p)
+            payload.append({
+                "id": it["id"], "name": it.get("name", os.path.basename(p)),
+                "path": p, "up": up_p, "scale": scale, "w": w, "h": h,
+            })
+        if not payload:
+            return {}
+
+        ps_code = r'''
+param([string]$JsonPath, [string]$OutPath)
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, $t) {
+    $net = $asTaskGeneric.MakeGenericMethod($t).Invoke($null, @($op))
+    $net.Wait(-1) | Out-Null
+    return $net.Result
+}
+$avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+$ruLang = $avail | Where-Object { $_.LanguageTag -like 'ru*' } | Select-Object -First 1
+$enLang = $avail | Where-Object { $_.LanguageTag -like 'en*' } | Select-Object -First 1
+$jaLang = $avail | Where-Object { $_.LanguageTag -like 'ja*' } | Select-Object -First 1
+$ruOcr = if ($ruLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ruLang) } else { $null }
+$enOcr = if ($enLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($enLang) } else { $null }
+$jaOcr = if ($jaLang) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($jaLang) } else { $null }
+function ExtractLines($ocr, $bmp, $scale) {
+    $out = @()
+    if (-not $ocr) { return $out }
+    $res = Await ($ocr.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+    foreach ($ln in $res.Lines) {
+        $words = @()
+        $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
+        foreach ($w in $ln.Words) {
+            $r = $w.BoundingRect
+            $wx = [int][math]::Floor($r.X / $scale)
+            $wy = [int][math]::Floor($r.Y / $scale)
+            $ww = [int][math]::Max(1, [math]::Ceiling($r.Width / $scale))
+            $wh = [int][math]::Max(1, [math]::Ceiling($r.Height / $scale))
+            if ($wx -lt $minX) { $minX = $wx }
+            if ($wy -lt $minY) { $minY = $wy }
+            if (($wx + $ww) -gt $maxX) { $maxX = $wx + $ww }
+            if (($wy + $wh) -gt $maxY) { $maxY = $wy + $wh }
+            $words += @{ text = $w.Text; x = $wx; y = $wy; w = $ww; h = $wh }
+        }
+        if ($words.Count -gt 0) {
+            $out += @{ text = $ln.Text; x = $minX; y = $minY; w = [math]::Max(1, $maxX - $minX); h = [math]::Max(1, $maxY - $minY); words = $words }
+        }
+    }
+    return $out
+}
+$items = Get-Content -Raw -Encoding UTF8 $JsonPath | ConvertFrom-Json
+$results = @()
+foreach ($it in $items) {
+    try {
+        $sf = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($it.up)) ([Windows.Storage.StorageFile])
+        $st = Await ($sf.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($st)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $st.Dispose()
+        $results += @{
+            id = $it.id
+            ru_lines = @(ExtractLines $ruOcr $bmp $it.scale)
+            en_lines = @(ExtractLines $enOcr $bmp $it.scale)
+            ja_lines = @(ExtractLines $jaOcr $bmp $it.scale)
+        }
+    } catch {
+        $results += @{ id = $it.id; ru_lines = @(); en_lines = @(); ja_lines = @() }
+    }
+}
+$json = $results | ConvertTo-Json -Depth 7 -Compress
+[System.IO.File]::WriteAllText($OutPath, $json, [System.Text.UTF8Encoding]::new($false))
+'''
+        ps_file = os.path.join(tmp, "ocr.ps1")
+        j_file = os.path.join(tmp, "in.json")
+        out_file = os.path.join(tmp, "out.json")
+        with open(ps_file, "w", encoding="utf-8") as f:
+            f.write(ps_code)
+        with open(j_file, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+
+        kw = {}
+        if sys.platform == "win32":
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0
+            kw["startupinfo"] = si
+            kw["creationflags"] = 0x08000000 | 0x00004000
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps_file, "-JsonPath", j_file, "-OutPath", out_file],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, **kw
+        )
+        if not os.path.isfile(out_file):
+            return {}
+        with open(out_file, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        if not raw:
+            return {}
+        arr = json.loads(raw)
+        if isinstance(arr, dict):
+            arr = [arr]
+        return {entry["id"]: entry for entry in arr if isinstance(entry, dict) and "id" in entry}
+    except Exception:
+        return {}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def luma_arr(rgb):
+    return 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+
+def rel_lum(rgb):
+    s = rgb.astype(np.float64) / 255.0
+    lin = np.where(s <= 0.03928, s / 12.92, ((s + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]
+
+def wcag_ratio(l1, l2):
+    hi, lo = max(float(l1), float(l2)), min(float(l1), float(l2))
+    return (hi + 0.05) / (lo + 0.05)
+
+NON_RU_CYR = set("ЈјїєґЇЄҐІіЎў")
+
+def is_clean_ocr_token(txt):
+    t = txt.strip()
+    if not t:
+        return False
+    if re.search(r"(.)\1\1\1", t):
+        return False
+    if any(ch in NON_RU_CYR for ch in t):
+        return False
+    alnum = re.sub(r"[^A-Za-zА-Яа-яЁё0-9\u3040-\u30FF\u4E00-\u9FFF]", "", t)
+    if not alnum:
+        return False
+    alpha = [c for c in alnum if c.isalpha()]
+    if not alpha:
+        return False
+    return True
+
+def is_real_word_text(txt):
+    t = re.sub(r"[^A-Za-zА-Яа-яЁё\u3040-\u30FF\u4E00-\u9FFF]", "", txt)
+    if len(t) < 2:
+        return False
+    if re.search(r"(.)\1\1", t):
+        return False
+    if any(ch in NON_RU_CYR for ch in t):
+        return False
+    if re.search(r"[\u3040-\u30FF\u4E00-\u9FFF]{2,}", t):
+        return True
+    low = t.lower()
+    if re.fullmatch(r"[а-яё]+", low):
+        if len(low) >= 3 and not any(v in low for v in "аеёиоуыэюя"):
+            return low.upper() in {"ВВОД", "МАКС", "МИН", "ВКЛ", "ВЫКЛ"}
+        if _MORPH is not None and len(low) >= 3:
+            if any(p.is_known for p in _MORPH.parse(low)):
+                return True
+        vc = sum(1 for c in low if c in "аеёиоуыэюя")
+        return len(low) >= 2 and vc >= 1 and (vc / len(low)) >= 0.2
+    if re.fullmatch(r"[a-z]+", low):
+        up = t.upper()
+        if up in PROTECTED_TERMS or up in MANDATORY_HUD or up in MANDATORY_UI:
+            return True
+        if len(low) >= 3 and not any(v in low for v in "aeiouy"):
+            return False
+        vc = sum(1 for c in low if c in "aeiouy")
+        return len(low) >= 2 and vc >= 1 and (vc / len(low)) >= 0.22
+    return False
+
+def has_bimodal_ink(lum, x, y, w, h):
+    H, W = lum.shape
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(W, x + w), min(H, y + h)
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return False
+    crop = lum[y0:y1, x0:x1]
+    p08, p92 = float(np.percentile(crop, 8)), float(np.percentile(crop, 92))
+    if (p92 - p08) < 32.0:
+        return False
+    mid = 0.5 * (p08 + p92)
+    fg_frac = float(np.mean(crop > mid))
+    return 0.04 <= fg_frac <= 0.90
+
+def box_overlap_frac(a, b):
+    ax0, ay0, ax1, ay1 = a["x"], a["y"], a["x"] + a["w"], a["y"] + a["h"]
+    bx0, by0, bx1, by1 = b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"]
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = float((ix1 - ix0) * (iy1 - iy0))
+    area_a = float(max(1, (ax1 - ax0) * (ay1 - ay0)))
+    return inter / area_a
+
+def verify_lines(lines, lum):
+    verified = []
+    for ln in lines:
+        vwords = []
+        for wd in ln.get("words", []):
+            if is_clean_ocr_token(wd["text"]) and has_bimodal_ink(lum, wd["x"], wd["y"], wd["w"], wd["h"]):
+                vwords.append(wd)
+        if not vwords:
+            continue
+        has_real = any(is_real_word_text(w["text"]) for w in vwords)
+        if has_real or len(vwords) >= 2:
+            x0 = min(w["x"] for w in vwords)
+            y0 = min(w["y"] for w in vwords)
+            x1 = max(w["x"] + w["w"] for w in vwords)
+            y1 = max(w["y"] + w["h"] for w in vwords)
+            verified.append({
+                "text": " ".join(w["text"] for w in vwords),
+                "x": x0, "y": y0, "w": max(1, x1 - x0), "h": max(1, y1 - y0),
+                "words": vwords,
+            })
+    return verified
+
+EN_COMMON_UI_OK = {"VER", "NO", "ID", "VS", "OK", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII"}
+BRAND_CREDIT_TOKENS = ("KONAMI", "NINTENDO", "SEGA", "CAPCOM", "SONY", "NAMCO", "SQUARE", "ENIX", "ATLUS", "HUDSON", "SUNSOFT", "TECMO", "TAITO", "IREM", "SNK", "BANDAI", "COPYRIGHT", "LICENSED")
+
+def is_real_english_leak(word_txt, line_text, is_title_or_credits):
+    clean = re.sub(r"[^A-Za-z]", "", word_txt)
+    if len(clean) < 2:
+        return False
+    up = clean.upper()
+    if up in EN_COMMON_UI_OK:
+        return False
+    # Check mandatory UI/HUD FIRST (with WinRT I->l/1/| normalization, e.g. 'CONTlNUE', 'OPTlONS')
+    norm_ui = re.sub(r"[l|!1]", "I", word_txt).upper()
+    norm_ui = re.sub(r"[^A-Z]", "", norm_ui)
+    if norm_ui in MANDATORY_UI or up in MANDATORY_HUD or up in MANDATORY_UI:
+        return True
+    if up in PROTECTED_TERMS:
+        return False
+    line_up = line_text.upper()
+    if is_title_or_credits and (
+        re.search(r"\b(19|20)\d{2}\b", line_up)
+        or any(br in line_up for br in BRAND_CREDIT_TOKENS)
+    ):
+        return False
+    # Suppress retro pixel-font Russian words misread by EN WinRT OCR (e.g. 'nEPEBOn' -> 'ПЕРЕВОД')
+    if decode_cyrillic_homoglyph_word(word_txt) is not None:
+        return False
+    if has_impossible_english_ocr_case(word_txt):
+        return False
+    if _scanner is not None:
+        try:
+            if _scanner.is_russian_homoglyph_word(word_txt, has_cyr_context=True, cyr_words_cnt=5):
+                return False
+            if not _scanner.is_latin_word(word_txt, has_cyr_context=True, cyr_words_cnt=5):
+                return False
+        except Exception:
+            pass
+    if len(clean) >= 4 and any(v in up for v in "AEIOUY"):
+        low = clean.lower()
+        en_bg = ("th","he","in","er","an","re","on","at","en","nd","ti","es","or","te","of","ed","is","it","al","ar","st","to","nt","ng","se","ha","as","ou","io","le","ve","co","me","de","hi","ri","ro","ic","ne","ea","ra","ce","li","ch","ll","be","ma","si","om","ur","ca","el","ta","la","ns","di","fo","ho","pe","ec","pr","no","ct","us","ac","ot","il","tr","ly","nc","et","ut","ss","so","rs","un","lo","wa","ge","ie","wh","ee","wi","em","ad","ol","rt","po","we","na","ul","ni","ts","mo","ow","pa","im","mi","ai","sh","ir","su","id","os","iv","ia","am","fi","ci","vi","pl","ig","tu","ev","ld","ry","mp","fe","bl","ab","gh","ty","op","wo","sa","ay","ex","ke","fr","oo","av","ag","if","ap","gr","od","bo","sp","rd","do","uc","bu")
+        bg_hits = sum(1 for i in range(len(low) - 1) if low[i:i+2] in en_bg)
+        if bg_hits >= max(1, (len(low) - 1) // 2):
+            return True
+    return False
+
+def normalize_display_lines(lines):
+    out = []
+    for ln in lines:
+        new_words = []
+        for wd in ln.get("words", []):
+            rec = decode_cyrillic_homoglyph_word(wd["text"])
+            if rec:
+                w2 = dict(wd)
+                w2["text"] = rec
+                new_words.append(w2)
+            else:
+                new_words.append(wd)
+        ln2 = dict(ln)
+        ln2["words"] = new_words
+        ln2["text"] = " ".join(w["text"] for w in new_words)
+        out.append(ln2)
+    return out
+
+def main():
+    tools_dir = sys.argv[1]
+    with open(sys.argv[2], "r", encoding="utf-8") as _f:
+        items = json.load(_f)
+    _init_scanner(tools_dir)
+
+    global np, Image
+    try:
+        import numpy as np
+        from PIL import Image
+    except Exception as e:
+        print(json.dumps({"error": str(e), "stats": {}, "issues": []}, ensure_ascii=False))
+        sys.exit(0)
+
+    ocr_map = run_winrt_ocr_batch(items)
+    issues = []
+    with_text_count = 0
+    no_text_count = 0
+
+    for it in items:
+        sid = it["id"]
+        p = it["path"]
+        name = it.get("name", os.path.basename(p))
+        low_name = name.lower()
+        is_title_like = any(k in low_name for k in ("title", "logo", "credit", "license", "copyright", "legal", "boot", "splash", "intro", "start", "cover"))
+        try:
+            rgb = np.array(Image.open(p).convert("RGB"))
+        except Exception:
+            continue
+        H, W = rgb.shape[:2]
+        lum = luma_arr(rgb)
+        rlum = rel_lum(rgb)
+        rec = ocr_map.get(sid, {"ru_lines": [], "en_lines": [], "ja_lines": []})
+
+        ru_lines = verify_lines(rec.get("ru_lines", []), lum)
+        en_lines = verify_lines(rec.get("en_lines", []), lum)
+        ja_lines = verify_lines(rec.get("ja_lines", []), lum)
+
+        if not is_title_like:
+            all_en_up = " ".join(ln["text"].upper() for ln in en_lines)
+            if ("STORM" in all_en_up and "TEAM" in all_en_up) or (
+                re.search(r"\b(19|20)\d{2}\b", all_en_up) and any(br in all_en_up for br in BRAND_CREDIT_TOKENS)
+            ):
+                is_title_like = True
+
+        all_ru_words = [w for ln in ru_lines for w in ln["words"]]
+        cyr_ru_words = [w for w in all_ru_words if re.search(r"[А-Яа-яЁё]", w["text"])]
+        has_text = bool(ru_lines or ja_lines)
+        real_en_leaks = []
+        for ln in en_lines:
+            for wd in ln["words"]:
+                if any(box_overlap_frac(wd, rw) >= 0.25 for rw in cyr_ru_words):
+                    continue
+                if is_real_english_leak(wd["text"], ln["text"], is_title_like):
+                    real_en_leaks.append((wd, ln["text"]))
+                    has_text = True
+        if not has_text:
+            if any(is_real_word_text(w["text"]) for ln in en_lines for w in ln["words"]):
+                has_text = True
+
+        if not has_text:
+            no_text_count += 1
+            continue
+        with_text_count += 1
+
+        # 1. SMART-UNTRANSLATED-LATIN (exact OCR bbox, zero overlap with RU text)
+        for wd, ltxt in real_en_leaks:
+            issues.append({
+                "screenshot_id": sid, "path": p, "code": "SMART-UNTRANSLATED-LATIN",
+                "severity": "ERROR", "rule": "#2278",
+                "message": f"Непереведенный английский текст на экране: '{wd['text']}' (строка: '{ltxt[:48]}').",
+                "bbox_px": [wd["x"], wd["y"], wd["w"], wd["h"]],
+                "auditor": "smart_ocr",
+            })
+
+        # 2. SMART-UNTRANSLATED-CJK
+        for ln in ja_lines:
+            jp_hits = re.findall(r"[\u3040-\u30FF\u4E00-\u9FFF]{2,}", ln["text"])
+            if jp_hits:
+                issues.append({
+                    "screenshot_id": sid, "path": p, "code": "SMART-UNTRANSLATED-CJK",
+                    "severity": "ERROR", "rule": "#2227",
+                    "message": f"Непереведенный японский/CJK текст на экране: '{jp_hits[0]}'.",
+                    "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
+                    "auditor": "smart_ocr",
+                })
+
+        active_lines = ru_lines if ru_lines else normalize_display_lines(en_lines)
+        all_words = [w for ln in active_lines for w in ln["words"]]
+
+        # 3. SMART-TEXT-EDGE-CLIP
+        for wd in all_words:
+            if wd["w"] < 6 or wd["h"] < 5:
+                continue
+            side = None
+            if wd["x"] == 0:
+                side = "left"
+            elif wd["x"] + wd["w"] >= W:
+                side = "right"
+            elif wd["y"] == 0:
+                side = "top"
+            elif wd["y"] + wd["h"] >= H:
+                side = "bottom"
+            if side is not None:
+                if side == "left":
+                    edge_vals, inner_bg = lum[wd["y"]:wd["y"]+wd["h"], 0], float(np.median(lum[wd["y"]:wd["y"]+wd["h"], min(W-1, 3)]))
+                elif side == "right":
+                    edge_vals, inner_bg = lum[wd["y"]:wd["y"]+wd["h"], W-1], float(np.median(lum[wd["y"]:wd["y"]+wd["h"], max(0, W-4)]))
+                elif side == "top":
+                    edge_vals, inner_bg = lum[0, wd["x"]:wd["x"]+wd["w"]], float(np.median(lum[min(H-1, 3), wd["x"]:wd["x"]+wd["w"]]))
+                else:
+                    edge_vals, inner_bg = lum[H-1, wd["x"]:wd["x"]+wd["w"]], float(np.median(lum[max(0, H-4), wd["x"]:wd["x"]+wd["w"]]))
+                if edge_vals.size > 0 and float(np.max(np.abs(edge_vals - inner_bg))) > 65.0:
+                    issues.append({
+                        "screenshot_id": sid, "path": p, "code": "SMART-TEXT-EDGE-CLIP",
+                        "severity": "ERROR", "rule": "#2245",
+                        "message": f"Обрезка текста '{wd['text']}' у края экрана ({side}).",
+                        "bbox_px": [wd["x"], wd["y"], wd["w"], wd["h"]],
+                        "auditor": "smart_ocr",
+                    })
+
+        # 4. SMART-TEXT-LOW-CONTRAST
+        for wd in all_words:
+            if wd["w"] < 14 or wd["h"] < 7 or not is_real_word_text(wd["text"]):
+                continue
+            x0, y0 = max(0, wd["x"]), max(0, wd["y"])
+            x1, y1 = min(W, wd["x"] + wd["w"]), min(H, wd["y"] + wd["h"])
+            if x1 - x0 < 10 or y1 - y0 < 6:
+                continue
+            rx0, ry0 = max(0, x0 - 3), max(0, y0 - 3)
+            rx1, ry1 = min(W, x1 + 3), min(H, y1 + 3)
+            ring = rlum[ry0:ry1, rx0:rx1]
+            mask = np.ones(ring.shape, dtype=bool)
+            mask[(y0 - ry0):(y1 - ry0), (x0 - rx0):(x1 - rx0)] = False
+            if not np.any(mask):
+                continue
+            bg_l = float(np.median(ring[mask]))
+            inner = rlum[y0:y1, x0:x1]
+            p05, p95 = float(np.percentile(inner, 5)), float(np.percentile(inner, 95))
+            fg_l = p95 if abs(p95 - bg_l) >= abs(p05 - bg_l) else p05
+            ratio = wcag_ratio(fg_l, bg_l)
+            if ratio < 2.5:
+                issues.append({
+                    "screenshot_id": sid, "path": p, "code": "SMART-TEXT-LOW-CONTRAST",
+                    "severity": "ERROR" if ratio < 1.9 else "WARNING", "rule": "#2248",
+                    "message": f"Низкий контраст текста '{wd['text']}' к фону (WCAG {ratio:.2f}:1 < 4.5:1).",
+                    "bbox_px": [x0, y0, x1 - x0, y1 - y0],
+                    "auditor": "smart_ocr",
+                })
+
+        # 5. SMART-TEXT-BORDER-COLLISION
+        for ln in active_lines:
+            if ln["h"] < 6 or ln["h"] > 28 or ln["w"] < 16:
+                continue
+            x0, y0 = max(0, ln["x"]), max(0, ln["y"])
+            x1, y1 = min(W, ln["x"] + ln["w"]), min(H, ln["y"] + ln["h"])
+            bx0, bx1 = max(0, x0 - 12), min(W, x1 + 12)
+            if bx1 - bx0 < 24:
+                continue
+            pad_strips = []
+            if x0 - bx0 >= 3:
+                pad_strips.append(lum[y0:y1, bx0:x0].ravel())
+            if bx1 - x1 >= 3:
+                pad_strips.append(lum[y0:y1, x1:bx1].ravel())
+            if not pad_strips:
+                continue
+            inner_bg = float(np.median(np.concatenate(pad_strips)))
+            for check_y, outer_y, side in ((y0 - 1, y0 - 4, "top"), (y1, y1 + 3, "bottom")):
+                if check_y < 1 or check_y >= H - 1 or outer_y < 0 or outer_y >= H:
+                    continue
+                r_lum = luma_arr(rgb[check_y, bx0:bx1])
+                outer_bg = float(np.median(lum[outer_y, bx0:bx1]))
+                b_med = float(np.median(r_lum))
+                if float(np.std(r_lum)) < 14.0 and abs(b_med - outer_bg) > 45.0 and abs(b_med - inner_bg) > 45.0:
+                    adj_y = y0 if side == "top" else y1 - 1
+                    adj_row = lum[adj_y, x0:x1]
+                    if float(np.max(np.abs(adj_row - inner_bg))) > 65.0:
+                        issues.append({
+                            "screenshot_id": sid, "path": p, "code": "SMART-TEXT-BORDER-COLLISION",
+                            "severity": "WARNING", "rule": "#2357",
+                            "message": f"Текст '{ln['text'][:32]}' вплотную (0px) касается {side}-рамки окна.",
+                            "bbox_px": [x0, y0, x1 - x0, y1 - y0],
+                            "auditor": "smart_ocr",
+                        })
+
+        # 6. SMART-TEXT-TYPOGRAPHY
+        for ln in active_lines:
+            txt = ln["text"]
+            if re.search(r"[А-Яа-яЁёA-Za-z]\s+:", txt):
+                issues.append({
+                    "screenshot_id": sid, "path": p, "code": "SMART-TEXT-TYPOGRAPHY",
+                    "severity": "WARNING", "rule": "#3011",
+                    "message": f"Лишний пробел перед двоеточием в кадре: '{txt[:40]}'.",
+                    "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
+                    "auditor": "smart_ocr",
+                })
+            if any(d in txt for d in ("\u2014", "\u2013", "\u2012", "\u2015")):
+                issues.append({
+                    "screenshot_id": sid, "path": p, "code": "SMART-TEXT-TYPOGRAPHY",
+                    "severity": "WARNING", "rule": "#2093",
+                    "message": f"Запрещенное длинное тире на экране: '{txt[:40]}'.",
+                    "bbox_px": [ln["x"], ln["y"], ln["w"], ln["h"]],
+                    "auditor": "smart_ocr",
+                })
+
+        # 7. SMART-UNEVEN-LINE-RHYTHM
+        if len(active_lines) >= 4:
+            sorted_lns = sorted(active_lines, key=lambda l: l["y"])
+            col_groups = []
+            for ln in sorted_lns:
+                placed = False
+                for grp in col_groups:
+                    if abs(ln["x"] - grp[0]["x"]) <= 8 and abs(ln["h"] - grp[0]["h"]) <= 6:
+                        grp.append(ln)
+                        placed = True
+                        break
+                if not placed:
+                    col_groups.append([ln])
+            for grp in col_groups:
+                if len(grp) >= 4:
+                    avg_h = sum(l["h"] for l in grp) / len(grp)
+                    gaps = []
+                    for i in range(len(grp) - 1):
+                        g = grp[i + 1]["y"] - (grp[i]["y"] + grp[i]["h"])
+                        if 0 <= g <= int(avg_h * 1.8):
+                            gaps.append(g)
+                    if len(gaps) >= 3 and (max(gaps) - min(gaps)) >= 4:
+                        gy0 = grp[0]["y"]
+                        gy1 = max(l["y"] + l["h"] for l in grp)
+                        gx0 = min(l["x"] for l in grp)
+                        gx1 = max(l["x"] + l["w"] for l in grp)
+                        issues.append({
+                            "screenshot_id": sid, "path": p, "code": "SMART-UNEVEN-LINE-RHYTHM",
+                            "severity": "WARNING", "rule": "#2143",
+                            "message": f"Неровный межстрочный интервал ({min(gaps)}px .. {max(gaps)}px) между {len(grp)} строками.",
+                            "bbox_px": [gx0, gy0, max(1, gx1 - gx0), max(1, gy1 - gy0)],
+                            "auditor": "smart_ocr",
+                        })
+
+        # 8. SMART-OPAQUE-PATCH-OVER-ART
+        ref_p = it.get("orig_ref")
+        if ref_p and os.path.isfile(ref_p):
+            try:
+                ref_rgb = np.array(Image.open(ref_p).convert("RGB"))
+                if ref_rgb.shape == rgb.shape:
+                    for ln in active_lines:
+                        x0, y0 = max(0, ln["x"] - 2), max(0, ln["y"] - 2)
+                        x1, y1 = min(W, ln["x"] + ln["w"] + 2), min(H, ln["y"] + ln["h"] + 2)
+                        if x1 - x0 < 16 or y1 - y0 < 8:
+                            continue
+                        orig_patch = ref_rgb[y0:y1, x0:x1].astype(np.float32)
+                        mod_patch = rgb[y0:y1, x0:x1].astype(np.float32)
+                        orig_grad = float(np.mean(np.abs(np.diff(orig_patch, axis=1))))
+                        mod_bg_mask = luma_arr(mod_patch) < float(np.percentile(luma_arr(mod_patch), 55))
+                        if np.sum(mod_bg_mask) > 40:
+                            mod_bg_std = float(np.std(mod_patch[mod_bg_mask]))
+                            orig_bg_std = float(np.std(orig_patch[mod_bg_mask]))
+                            if orig_grad > 22.0 and orig_bg_std > 28.0 and mod_bg_std < 3.5:
+                                issues.append({
+                                    "screenshot_id": sid, "path": p, "code": "SMART-OPAQUE-PATCH-OVER-ART",
+                                    "severity": "WARNING", "rule": "#2451",
+                                    "message": f"Однотонная непрозрачная заплатка под текстом '{ln['text'][:28]}' поверх фона 1G.",
+                                    "bbox_px": [x0, y0, x1 - x0, y1 - y0],
+                                    "auditor": "smart_ocr",
+                                })
+            except Exception:
+                pass
+
+    print(json.dumps({
+        "stats": {"total": len(items), "with_text": with_text_count, "no_text": no_text_count, "issues": len(issues)},
+        "issues": issues,
+    }, ensure_ascii=False))
+
+if __name__ == "__main__":
+    main()
+"##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_ocr_utf8_file_output_and_cyrillic_homoglyph_regression() {
+        assert!(SMART_VISUAL_OCR_SCRIPT.contains("WriteAllText($OutPath, $json, [System.Text.UTF8Encoding]::new($false))"));
+        assert!(SMART_VISUAL_OCR_SCRIPT.contains("scale = 4 if max(w, h) <= 400"));
+
+        let td = std::env::temp_dir().join(format!("storm_smart_ocr_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&td);
+        let mod_path = td.join("smart_ocr_mod.py");
+        fs::write(&mod_path, SMART_VISUAL_OCR_SCRIPT).expect("write smart_ocr_mod.py");
+
+        let harness = format!(
+            r#"
+import importlib.util
+spec = importlib.util.spec_from_file_location("smart_ocr_mod", r"{}")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+assert m.decode_cyrillic_homoglyph_word("nEPEBOn") == "ПЕРЕВОД", m.decode_cyrillic_homoglyph_word("nEPEBOn")
+assert m.decode_cyrillic_homoglyph_word("rOPOn") == "ГОРОД"
+assert m.decode_cyrillic_homoglyph_word("BblXOn") == "ВЫХОД"
+assert m.decode_cyrillic_homoglyph_word("HAXMU") == "НАЖМИ"
+for tok, line in [
+    ("nEPEBOn", "nEPEBOn STORM TEAM"),
+    ("STORM", "nEPEBOn STORM TEAM"),
+    ("TEAM", "nEPEBOn STORM TEAM"),
+    ("KONAMI", "© KONAMI 1991"),
+    ("START", "НАЖМИ START"),
+    ("TM", "ТОЧКА ЛАГРАНЖА TM"),
+    ("rOPOn", "rOPOn"),
+    ("BblXOn", "BblXOn"),
+    ("HAXMU", "HAXMU START"),
+]:
+    assert not m.is_real_english_leak(tok, line, False), f"False positive on {{tok!r}}"
+    assert not m.is_real_english_leak(tok, line, True), f"False positive (title) on {{tok!r}}"
+for tok, line in [
+    ("PRESS", "PRESS START"),
+    ("CONTINUE", "CONTINUE"),
+    ("CONTlNUE", "CONTlNUE"),
+    ("OPTIONS", "OPTIONS"),
+    ("OPTlONS", "OPTlONS"),
+    ("PAUSE", "PAUSE"),
+    ("MENU", "MAIN MENU"),
+    ("HP", "HP 100"),
+    ("ATTACK", "ATTACK"),
+    ("Settings", "Settings"),
+]:
+    assert m.is_real_english_leak(tok, line, False), f"Missed real English leak {{tok!r}}"
+norm = m.normalize_display_lines([{{"text": "nEPEBOn STORM TEAM", "words": [{{"text": "nEPEBOn"}}, {{"text": "STORM"}}, {{"text": "TEAM"}}]}}])
+assert norm[0]["text"] == "ПЕРЕВОД STORM TEAM", norm[0]["text"]
+print("SMART_OCR_REGRESSION_OK")
+"#,
+            mod_path.display()
+        );
+        let out = std::process::Command::new("python")
+            .env("PYTHONUTF8", "1")
+            .arg("-c")
+            .arg(&harness)
+            .output()
+            .expect("run python smart ocr harness");
+        let _ = fs::remove_dir_all(&td);
+        assert!(
+            out.status.success(),
+            "Python OCR regression failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("SMART_OCR_REGRESSION_OK"));
+    }
 
     #[test]
     fn tool_to_gate_routes_q16_linters_before_generic_linter() {

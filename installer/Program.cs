@@ -1296,7 +1296,7 @@ namespace StormTranslateGamesAgent.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM TRANSLATE GAMES AGENT";
-        private const string AppVersion = "2.8.1";
+        private const string AppVersion = "2.8.2";
         private const string LegacyUninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT";
         private const string AppFolderName = "STORM TRANSLATE GAMES AGENT";
         private const string ExeName = "STORM TRANSLATE GAMES AGENT.exe";
