@@ -154,7 +154,121 @@ pub fn find_retroarch_for_platform(platform: &str) -> Option<(PathBuf, PathBuf)>
     None
 }
 
-/// Silently captures real screenshots of a standalone ROM via RetroArch headless flags.
+/// Returns true if the Libretro core is a 2D software core supported by the headless host.
+pub fn is_software_libretro_core(core_path: &Path) -> bool {
+    crate::libretro_host::is_software_libretro_core(core_path)
+}
+
+fn clear_dir_pngs(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("png"))
+                    .unwrap_or(false)
+            {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+fn collect_sorted_pngs(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("png"))
+                    .unwrap_or(false)
+                && std::fs::metadata(&p).map(|m| m.len() > 256).unwrap_or(false)
+            {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn run_headless_libretro_worker(
+    rom_path: &Path,
+    core_path: &Path,
+    out_dir: &Path,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<PathBuf>, String> {
+    let exe_self = std::env::current_exe()
+        .map_err(|e| format!("Не удалось определить путь текущего процесса: {e}"))?;
+    clear_dir_pngs(out_dir);
+
+    let clean_rom = strip_unc_prefix(&rom_path.to_string_lossy());
+    let clean_core = strip_unc_prefix(&core_path.to_string_lossy());
+    let clean_out = strip_unc_prefix(&out_dir.to_string_lossy());
+
+    let mut cmd = std::process::Command::new(&exe_self);
+    cmd.arg("--cli-libretro-sweep")
+        .arg(&clean_rom)
+        .arg(&clean_core)
+        .arg(&clean_out)
+        .env("SDL_AUDIODRIVER", "dummy")
+        .env("AUDIODEV", "null")
+        .env("ALSOFT_DRIVERS", "null")
+        .env("PULSE_SERVER", "none")
+        .env("STORM_QA_HIDDEN", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .env("STORM_TEST_HEADLESS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+
+    let start = Instant::now();
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить фоновый Libretro worker: {e}"))?;
+    let pid = child.id();
+    assign_pid_to_kill_on_close_job(pid);
+
+    let timeout = Duration::from_secs(25);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if cancel.load(Ordering::Relaxed) {
+                    kill_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Захват отменен пользователем.".to_string());
+                }
+                if start.elapsed() >= timeout {
+                    kill_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "Таймаут фонового Libretro worker ({}s).",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("Ошибка ожидания Libretro worker: {e}")),
+        }
+    }
+
+    Ok(collect_sorted_pngs(out_dir))
+}
+
+/// Silently captures real screenshots of a standalone ROM via isolated Libretro sweep
+/// (for 2D software cores) or RetroArch headless flags as fallback.
 /// Strictly runs hidden (CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS), zero audio.
 pub fn capture_standalone_rom_frames(
     rom_path: &Path,
@@ -175,6 +289,32 @@ pub fn capture_standalone_rom_frames(
 
     if std::fs::create_dir_all(out_dir).is_err() {
         return (captured, logs);
+    }
+
+    if is_software_libretro_core(&core) && !cancel.load(Ordering::Relaxed) {
+        match run_headless_libretro_worker(rom_path, &core, out_dir, &cancel) {
+            Ok(sweep_caps) if sweep_caps.len() >= 2 => {
+                let core_name = core.file_name().unwrap_or_default().to_string_lossy();
+                logs.push(format!(
+                    "Автономный Libretro sweep ({core_name}): захвачено {} уникальных экранов (заставка, меню, диалоги/геймплей).",
+                    sweep_caps.len()
+                ));
+                return (sweep_caps, logs);
+            }
+            Ok(sweep_caps) => {
+                logs.push(format!(
+                    "Автономный Libretro sweep вернул {} кадр(ов) - переход на тихий захват RetroArch.",
+                    sweep_caps.len()
+                ));
+                clear_dir_pngs(out_dir);
+            }
+            Err(err) => {
+                logs.push(format!(
+                    "Автономный Libretro sweep пропущен ({err}) - переход на тихий захват RetroArch."
+                ));
+                clear_dir_pngs(out_dir);
+            }
+        }
     }
 
     let silent_cfg = out_dir.join("silent_capture.cfg");
@@ -201,6 +341,7 @@ pub fn capture_standalone_rom_frames(
     let _ = std::fs::write(&silent_cfg, cfg_body);
 
     let frames = [(180u32, "01_boot_frame.png"), (420u32, "02_title_frame.png")];
+    let mut kept_frames: Vec<(Vec<u8>, u32, u32)> = Vec::new();
     for (frame_num, fname) in frames {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -241,7 +382,7 @@ pub fn capture_standalone_rom_frames(
             break;
         };
         let pid = child.id();
-    assign_pid_to_kill_on_close_job(pid);
+        assign_pid_to_kill_on_close_job(pid);
         let timeout = Duration::from_secs(16);
         loop {
             match child.try_wait() {
@@ -260,7 +401,32 @@ pub fn capture_standalone_rom_frames(
             }
         }
         if out_png.is_file() && std::fs::metadata(&out_png).map(|m| m.len() > 256).unwrap_or(false) {
-            captured.push(out_png);
+            let mut is_dup = false;
+            if let Ok(img) = image::open(&out_png) {
+                let rgb = img.to_rgb8();
+                let w = rgb.width();
+                let h = rgb.height();
+                let raw = rgb.into_raw();
+                for (prev_raw, pw, ph) in &kept_frames {
+                    if crate::libretro_host::downsample_mean_abs_diff(&raw, w, h, prev_raw, *pw, *ph)
+                        <= 2.5
+                    {
+                        is_dup = true;
+                        break;
+                    }
+                }
+                if is_dup {
+                    let _ = std::fs::remove_file(&out_png);
+                    logs.push(format!(
+                        "Дубликат кадра {fname} удален (идентичен предыдущему кадру)."
+                    ));
+                } else {
+                    kept_frames.push((raw, w, h));
+                    captured.push(out_png);
+                }
+            } else {
+                captured.push(out_png);
+            }
         }
     }
 

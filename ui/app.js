@@ -42,6 +42,9 @@
   const PAGE_SIZE = 80;
 
   let appState = null;
+  let lastSessionId = null;
+  let lastSessionRunning = false;
+  let lastStudioId = null;
   let activeTab = "overview";
   let showOverlay = true;
   let shotsTabFilter = "all";
@@ -402,6 +405,7 @@
     const ovBtn = document.getElementById("btnToggleAnnotPreview");
     if (ovBtn) ovBtn.textContent = showOverlay ? tr("toggle_overlay") : tr("toggle_overlay_off");
     syncWindowMaxIcon();
+    updateShotsHeading(appState ? appState.active_session : null);
     if (activeTab === "guide") renderGuideView();
   }
 
@@ -628,10 +632,106 @@
     document.getElementById("chkPyVisual").checked = !!(appState && appState.settings.run_spec_free_python_visual);
   }
 
+  function getHonestLevelInfo(sess) {
+    const gates = (sess && sess.gates) || [];
+    const passCnt = gates.length
+      ? gates.filter((g) => String(g.status || "").toUpperCase() === "PASS").length
+      : (sess ? (sess.summary_gates_pass || 0) : 0);
+    const failCnt = gates.length
+      ? gates.filter((g) => {
+          const s = String(g.status || "").toUpperCase();
+          return s === "FAIL" || s === "CONFIG_MISSING" || s === "INTERNAL_ERROR";
+        }).length
+      : (sess ? (sess.summary_gates_fail || 0) : 0);
+    const pendingCnt = gates.filter((g) => {
+      const s = String(g.status || "").toUpperCase();
+      return s === "PENDING" || s === "RUNNING" || s === "IN_PROGRESS";
+    }).length;
+    const naCnt = gates.length
+      ? gates.filter((g) => {
+          const s = String(g.status || "").toUpperCase();
+          return s === "N/A" || s === "NA" || s === "SKIPPED";
+        }).length
+      : (sess ? (sess.summary_gates_na || 0) : 0);
+
+    if (passCnt === 0 && failCnt === 0) {
+      return {
+        label: tr("level_rom_eval"),
+        cls: "lvl-muted",
+        colCls: "col-muted",
+        passCnt,
+        failCnt,
+        pendingCnt,
+        naCnt,
+      };
+    }
+    const lvl = String((sess && sess.achieved_level) || "Q0").toUpperCase();
+    const m = lvl.match(/^Q(\d+)/);
+    const num = m ? parseInt(m[1], 10) : 0;
+    let cls = "lvl-rose";
+    let colCls = "col-rose";
+    if (num >= 4) { cls = "lvl-emerald"; colCls = "col-emerald"; }
+    else if (num >= 2) { cls = "lvl-cyan"; colCls = "col-cyan"; }
+    else if (num >= 1) { cls = "lvl-amber"; colCls = "col-amber"; }
+    return { label: lvl, cls, colCls, passCnt, failCnt, pendingCnt, naCnt };
+  }
+
+  function gateStatusText(status) {
+    const s = String(status || "SKIPPED").toUpperCase();
+    if (s === "PASS") return tr("gate_passed");
+    if (s === "FAIL" || s === "CONFIG_MISSING" || s === "INTERNAL_ERROR") return tr("gate_failed");
+    if (s === "PENDING" || s === "RUNNING" || s === "IN_PROGRESS") return tr("gate_pending");
+    return tr("gate_na");
+  }
+
+  function updateShotsHeading(sess) {
+    const hd = document.getElementById("shotsTabHeading");
+    if (!hd) return;
+    if (!sess) {
+      hd.textContent = tr("shots_title_all");
+      return;
+    }
+    const all = sess.screenshots || [];
+    const faulty = all.filter((s) => (s.error_count + s.warning_count + s.suspected_count) > 0);
+    if (shotsTabFilter === "faulty") {
+      hd.textContent = `${tr("shots_title_faulty")} (${faulty.length})`;
+    } else {
+      hd.textContent = `${tr("shots_title_all")} (${all.length})`;
+    }
+  }
+
   function renderState() {
     if (!appState) return;
     applyThemeAndI18n(appState.settings);
     applyModeUI(appState.settings.app_mode || "qa");
+
+    const sess = appState.active_session;
+    const sp = appState.studio_project;
+    const isStudio = (appState.settings.app_mode || "qa") === "studio";
+
+    const curSessId = sess ? (sess.session_id || null) : null;
+    const curSessRunning = !!(sess && sess.is_running);
+    if (sess && ((curSessId && curSessId !== lastSessionId) || (curSessRunning && !lastSessionRunning))) {
+      const lbEl = document.getElementById("lightboxModal");
+      if (lbEl && !lbEl.classList.contains("hidden")) {
+        closeModal("lightboxModal");
+      }
+      lbShotId = null;
+      if (!isStudio && activeTab !== "overview") {
+        switchTab("overview");
+      }
+    }
+    lastSessionId = curSessId;
+    lastSessionRunning = curSessRunning;
+
+    const curStudioId = sp ? (sp.project_id || sp.source_path || null) : null;
+    if (sp && curStudioId && curStudioId !== lastStudioId) {
+      if (isStudio && activeTab !== "studioTexts") {
+        switchTab("studioTexts");
+      }
+    }
+    lastStudioId = curStudioId;
+
     document.getElementById("titleText").textContent = `STORM TRANSLATE GAMES AGENT ${appState.version}`;
     document.title = "STORM TRANSLATE GAMES AGENT";
     const sbBrand = document.getElementById("sbBrand");
@@ -652,8 +752,6 @@
     renderHistory();
     renderLibrary();
 
-    const sess = appState.active_session;
-    const isStudio = (appState.settings.app_mode || "qa") === "studio";
     const syncDot = document.getElementById("syncDot");
     const syncText = document.getElementById("syncText");
     const refSvg = document.getElementById("refreshSvg");
@@ -681,11 +779,17 @@
       dbar.classList.remove("hidden");
       const selIss = (sess.issues || []).filter((i) => i.selected).length;
       const selSh = (sess.screenshots || []).filter((s) => s.selected).length;
+      const lvlInfo = getHonestLevelInfo(sess);
+      const selText = `${tr("selected_lbl")}: ${tr("sel_issues_lbl")} ${selIss} | ${tr("sel_shots_lbl")} ${selSh}`;
+      const scorePart = `(${Math.round(sess.overall_score || 0)}/100)`;
       document.getElementById("dispatchGameTitle").textContent = `${sess.game_title} [${sess.platform}]`;
-      document.getElementById("dispatchCounts").textContent = `${tr("selected_lbl")}: ${selIss} / ${selSh} | ${sess.achieved_level} (${Math.round(sess.overall_score || 0)}/100)`;
+      document.getElementById("dispatchCounts").innerHTML =
+        `<span>${esc(selText)}</span> <span class="lvl-honest-badge ${lvlInfo.cls}">${esc(lvlInfo.label)}</span> <span class="tabular">${esc(scorePart)}</span>`;
       document.getElementById("badgeShots").textContent = String((sess.screenshots || []).length);
       document.getElementById("badgeIssues").textContent = String((sess.issues || []).length);
-      document.getElementById("badgeLevel").textContent = sess.achieved_level || "Q0";
+      const badgeLvl = document.getElementById("badgeLevel");
+      badgeLvl.textContent = lvlInfo.label;
+      badgeLvl.className = `nav-badge ${lvlInfo.cls}`;
       if (activeTab === "overview") renderOverviewSummary(sess);
       else if (activeTab === "screenshots") renderScreenshots(sess);
       else if (activeTab === "issues") renderIssues(sess);
@@ -710,12 +814,14 @@
         document.getElementById("scorecardOverallPill").textContent = "0 / 100";
         document.getElementById("badgeShots").textContent = "0";
         document.getElementById("badgeIssues").textContent = "0";
-        document.getElementById("badgeLevel").textContent = "Q0";
+        const badgeLvl = document.getElementById("badgeLevel");
+        badgeLvl.textContent = "Q0";
+        badgeLvl.className = "nav-badge";
+        updateShotsHeading(null);
       }
     }
 
     // Studio render
-    const sp = appState.studio_project;
     const sbar = document.getElementById("studioBar");
     const stBatchEl = document.getElementById("stBatchDossierCard");
     if (stBatchEl && isStudio) {
@@ -726,7 +832,7 @@
       document.getElementById("studioEmptyTexts").classList.add("hidden");
       document.getElementById("studioTextsWrap").classList.remove("hidden");
       document.getElementById("stBarTitle").innerHTML = `${esc(sp.title)} <span class="pill-tag">${esc(sp.platform)}</span> <span class="pill-tag">${esc(sp.engine)}</span>`;
-      document.getElementById("stBarSub").textContent = `${sp.stats.translated_texts}/${sp.stats.total_texts} | ${sp.stats.total_textures} tex | ${sp.stats.total_media} media | ${sp.stats.region_count} region | ${sp.stats.bugs_count} 1G`;
+      document.getElementById("stBarSub").textContent = `${sp.stats.translated_texts}/${sp.stats.total_texts} ${tr("lbl_texts")} | ${sp.stats.total_textures} ${tr("lbl_textures")} | ${sp.stats.total_media} ${tr("lbl_media")} | ${sp.stats.region_count} ${tr("lbl_region")} | ${sp.stats.bugs_count} ${tr("dos_bugs_1g")}`;
       const bsel = document.getElementById("stBranchSelect");
       bsel.innerHTML = (sp.branches || []).map((b) =>
         `<option value="${esc(b.name)}" ${b.name === sp.active_branch ? "selected" : ""}>${esc(b.name)}</option>`
@@ -793,30 +899,77 @@
   function renderOverviewSummary(sess) {
     const el = document.getElementById("overviewSummary");
     el.classList.remove("hidden");
+    const lvlInfo = getHonestLevelInfo(sess);
     const errCls = sess.summary_error_count > 0 ? "col-rose" : "col-emerald";
     const beyondCls = sess.summary_beyond_count > 0 ? "col-cyan" : "col-emerald";
     const allShots = sess.screenshots || [];
     const faultyShots = allShots.filter((s) => (s.error_count + s.warning_count + s.suspected_count) > 0);
+    const cov = sess.coverage || {};
+    const auditModeRaw = String(cov.audit_mode || "").trim();
+    const auditMode = auditModeRaw || (sess.is_screenshot_only ? tr("cov_mode_shots") : sess.is_standalone_file ? tr("cov_mode_rom") : tr("cov_mode_full"));
+    const textsExtracted = cov.texts_extracted ?? ((sess.dossier && sess.dossier.texts_total) || 0);
+    const textsAudited = cov.texts_audited ?? 0;
+    const texturesAudited = cov.textures_audited ?? ((sess.dossier && sess.dossier.textures_count) || 0);
+    const binaryChecks = cov.binary_checks_run ?? 0;
+    const liveScreens = cov.live_screens_captured ?? allShots.length;
+    const ocrFrames = cov.ocr_frames_with_text ?? 0;
+    const lqaChecks = cov.lqa_checks_run ?? 0;
+    const stagesCompleted = Array.isArray(cov.stages_completed) ? cov.stages_completed.length : (Number(cov.stages_completed) || 0);
+    const stagesSkipped = Array.isArray(cov.stages_skipped) ? cov.stages_skipped.length : (Number(cov.stages_skipped) || 0);
+    const coverageStrip = `
+      <div class="card hv-facet-field coverage-strip">
+        <div class="coverage-head">
+          <span class="coverage-title">${esc(tr("cov_title"))}</span>
+          <span class="pill-tag">${esc(tr("cov_mode_lbl"))}: ${esc(auditMode)}</span>
+        </div>
+        <div class="coverage-grid">
+          <div class="coverage-item">
+            <span class="hv-field-label">${esc(tr("cov_texts_lbl"))}</span>
+            <span class="coverage-val tabular">${textsAudited} / ${textsExtracted}</span>
+          </div>
+          <div class="coverage-item">
+            <span class="hv-field-label">${esc(tr("cov_textures_lbl"))}</span>
+            <span class="coverage-val tabular">${texturesAudited}</span>
+          </div>
+          <div class="coverage-item">
+            <span class="hv-field-label">${esc(tr("cov_binary_lbl"))}</span>
+            <span class="coverage-val tabular">${binaryChecks}</span>
+          </div>
+          <div class="coverage-item">
+            <span class="hv-field-label">${esc(tr("cov_screens_lbl"))}</span>
+            <span class="coverage-val tabular">${liveScreens} (${esc(tr("cov_ocr_lbl"))}: ${ocrFrames})</span>
+          </div>
+          <div class="coverage-item">
+            <span class="hv-field-label">${esc(tr("cov_lqa_lbl"))}</span>
+            <span class="coverage-val tabular">${lqaChecks}</span>
+          </div>
+          <div class="coverage-item">
+            <span class="hv-field-label">${esc(tr("cov_stages_lbl"))}</span>
+            <span class="coverage-val tabular">${stagesCompleted}${stagesSkipped ? ` (${esc(tr("cov_skipped_lbl"))}: ${stagesSkipped})` : ""}</span>
+          </div>
+        </div>
+      </div>`;
     const pktNote = sess.last_fix_packet_dir
       ? `<div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
            <span class="issue-where">${esc(sess.last_fix_packet_dir)}</span>
            <button class="btn-3d btn-ghost btn-sm" id="btnOpenPacket" type="button">${esc(tr("open_folder"))}</button>
          </div>` : "";
     const shotsBlock = faultyShots.length
-      ? `<div class="card"><div class="card-head"><h2 class="card-title">${esc(tr("shots_title"))}</h2><button class="btn-3d btn-ghost btn-sm" id="btnGoAllShots" type="button">${esc(tr("nav_screenshots"))} (${allShots.length})</button></div><div class="shots-grid">${faultyShots.slice(0, 12).map(shotCardHtml).join("")}</div></div>`
+      ? `<div class="card"><div class="card-head"><h2 class="card-title">${esc(tr("shots_title_faulty"))} (${faultyShots.length})</h2><button class="btn-3d btn-ghost btn-sm" id="btnGoAllShots" type="button">${esc(tr("nav_screenshots"))} (${allShots.length})</button></div><div class="shots-grid">${faultyShots.slice(0, 12).map(shotCardHtml).join("")}</div></div>`
       : (sess.is_running
-          ? `<div class="card"><div class="card-head"><h2 class="card-title">${esc(tr("shots_title"))}</h2><button class="btn-3d btn-ghost btn-sm" id="btnGoAllShots" type="button">${esc(tr("nav_screenshots"))} (${allShots.length})</button></div><div class="empty-state">${esc(tr("shots_scanning_wait"))}</div></div>`
+          ? `<div class="card"><div class="card-head"><h2 class="card-title">${esc(tr("shots_title_all"))} (${allShots.length})</h2><button class="btn-3d btn-ghost btn-sm" id="btnGoAllShots" type="button">${esc(tr("nav_screenshots"))} (${allShots.length})</button></div><div class="empty-state">${esc(tr("shots_scanning_wait"))}</div></div>`
           : (allShots.length
-              ? `<div class="card"><div class="card-head"><h2 class="card-title">${esc(tr("shots_title"))}</h2><button class="btn-3d btn-ghost btn-sm" id="btnGoAllShots" type="button">${esc(tr("nav_screenshots"))} (${allShots.length})</button></div><div class="empty-state empty-ok">${esc(tr("shots_all_clean"))} (${allShots.length})</div></div>`
+              ? `<div class="card"><div class="card-head"><h2 class="card-title">${esc(tr("shots_title_all"))} (${allShots.length})</h2><button class="btn-3d btn-ghost btn-sm" id="btnGoAllShots" type="button">${esc(tr("nav_screenshots"))} (${allShots.length})</button></div><div class="empty-state empty-ok">${esc(tr("shots_all_clean"))} (${allShots.length})</div></div>`
               : `<div class="empty-state">${esc(tr("empty_shots_standalone"))}</div>`));
     el.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">${esc(tr("kpi_level"))}</div><div class="kpi-value col-emerald">${esc(sess.achieved_level)}</div><div class="kpi-sub">${esc(sess.target_level)} | #${sess.rules_version_audited || "?"} / #${sess.rules_version_current}</div></div>
-        <div class="kpi-card"><div class="kpi-label">${esc(tr("kpi_score"))}</div><div class="kpi-value tabular">${Math.round(sess.overall_score || 0)}<span style="font-size:14px;color:var(--muted)">/100</span></div><div class="kpi-sub">PASS: ${sess.summary_gates_pass} | FAIL: ${sess.summary_gates_fail}</div></div>
-        <div class="kpi-card"><div class="kpi-label">${esc(tr("kpi_errors"))}</div><div class="kpi-value ${errCls} tabular">${sess.summary_error_count}</div><div class="kpi-sub">WARN: ${sess.summary_warning_count}</div></div>
-        <div class="kpi-card"><div class="kpi-label">${esc(tr("kpi_beyond"))}</div><div class="kpi-value ${beyondCls} tabular">${sess.summary_beyond_count}</div><div class="kpi-sub">CV / 1G / DRM</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(tr("kpi_level"))}</div><div class="kpi-value ${lvlInfo.colCls}">${esc(lvlInfo.label)}</div><div class="kpi-sub">${esc(sess.target_level)} | #${sess.rules_version_audited || "?"} / #${sess.rules_version_current}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(tr("kpi_score"))}</div><div class="kpi-value tabular">${Math.round(sess.overall_score || 0)}<span style="font-size:14px;color:var(--muted)">/100</span></div><div class="kpi-sub">${esc(tr("gate_passed"))}: ${lvlInfo.passCnt} | ${esc(tr("gate_failed"))}: ${lvlInfo.failCnt}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(tr("kpi_errors"))}</div><div class="kpi-value ${errCls} tabular">${sess.summary_error_count}</div><div class="kpi-sub">${esc(tr("lbl_warnings"))}: ${sess.summary_warning_count}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(tr("kpi_beyond"))}</div><div class="kpi-value ${beyondCls} tabular">${sess.summary_beyond_count}</div><div class="kpi-sub">${esc(tr("kpi_beyond_sub"))}</div></div>
         <div class="kpi-card"><div class="kpi-label">${esc(tr("nav_screenshots"))}</div><div class="kpi-value tabular">${allShots.length}</div><div class="kpi-sub">${esc(tr("with_issues"))}: ${faultyShots.length}</div></div>
       </div>
+      ${coverageStrip}
       <div id="qaBatchDossierCard" class="dossier-card hidden"></div>
       <div id="qaDossierCard" class="dossier-card hidden"></div>
       ${pktNote}
@@ -839,10 +992,10 @@
         <div class="shot-thumb-wrap" data-open-shot="${esc(s.id)}">
           <img src="${esc(src)}" alt="${esc(s.filename)}" loading="lazy"/>
           <div class="shot-badges">
-            ${s.error_count ? `<span class="sbadge sbadge-err">${s.error_count} ERR</span>` : ""}
-            ${s.warning_count ? `<span class="sbadge sbadge-warn">${s.warning_count} WARN</span>` : ""}
-            ${s.suspected_count ? `<span class="sbadge sbadge-sus">${s.suspected_count} CV</span>` : ""}
-            ${(!s.error_count && !s.warning_count && !s.suspected_count) ? `<span class="sbadge sbadge-ok">OK</span>` : ""}
+            ${s.error_count ? `<span class="sbadge sbadge-err">${esc(tr("badge_errors"))}: ${s.error_count}</span>` : ""}
+            ${s.warning_count ? `<span class="sbadge sbadge-warn">${esc(tr("badge_warnings"))}: ${s.warning_count}</span>` : ""}
+            ${s.suspected_count ? `<span class="sbadge sbadge-sus">${esc(tr("badge_cv"))}: ${s.suspected_count}</span>` : ""}
+            ${(!s.error_count && !s.warning_count && !s.suspected_count) ? `<span class="sbadge sbadge-ok">${esc(tr("badge_ok"))}</span>` : ""}
           </div>
         </div>
         <div class="shot-foot">
@@ -862,6 +1015,7 @@
   }
 
   function renderScreenshots(sess) {
+    updateShotsHeading(sess);
     const grid = document.getElementById("shotsGrid");
     const all = sess.screenshots || [];
     const list = shotsTabFilter === "faulty"
@@ -920,10 +1074,12 @@
   }
 
   function renderGates(sess) {
-    document.getElementById("gatesSub").textContent = `${sess.achieved_level} / ${sess.target_level} | PASS: ${sess.summary_gates_pass} | FAIL: ${sess.summary_gates_fail} | N/A: ${sess.summary_gates_na}`;
+    const lvlInfo = getHonestLevelInfo(sess);
+    document.getElementById("gatesSub").textContent =
+      `${lvlInfo.label} / ${sess.target_level} | ${tr("gate_passed")}: ${lvlInfo.passCnt} | ${tr("gate_failed")}: ${lvlInfo.failCnt} | ${tr("gate_pending")}: ${lvlInfo.pendingCnt} | ${tr("gate_na")}: ${lvlInfo.naCnt}`;
     document.getElementById("gatesGrid").innerHTML = (sess.gates || []).map((g) => {
       const st = (g.status || "SKIPPED").toLowerCase().replace("/", "");
-      return `<div class="gate-card st-${esc(st)}"><div class="gate-top"><span class="gate-id">${esc(g.id)}</span><span class="gate-status">${esc(g.status)}</span></div><div class="gate-name">${esc(g.name_ru)}</div><div class="gate-tool">${esc(g.min_level)} | ${esc(g.tool)}</div></div>`;
+      return `<div class="gate-card st-${esc(st)}"><div class="gate-top"><span class="gate-id">${esc(g.id)}</span><span class="gate-status">${esc(gateStatusText(g.status))}</span></div><div class="gate-name">${esc(g.name_ru)}</div><div class="gate-tool">${esc(g.min_level)} | ${esc(g.tool)}</div></div>`;
     }).join("");
     document.getElementById("scorecardOverallPill").textContent = `${Math.round(sess.overall_score || 0)} / 100`;
     document.getElementById("dimsGrid").innerHTML = (sess.dimensions || []).map((d) =>
@@ -945,7 +1101,7 @@
       return;
     }
     wrap.innerHTML = items.map((h) => `
-      <button class="hist-item" data-snap="${esc(h.snapshot_path)}" type="button">
+      <button class="hist-item" data-snap="${esc(h.snapshot_path)}" title="${esc(h.game_title)}" type="button">
         <div class="hist-title">${esc(h.game_title)}</div>
         <div class="hist-meta"><span>${esc(h.platform)} | ${esc(h.achieved_level)}</span><span>${Math.round(h.overall_score)}/100</span></div>
         ${h.audited_at || h.timestamp ? `<div class="hist-meta"><span class="tabular">${esc(formatRegionalDate(h.audited_at || h.timestamp))}</span></div>` : ""}
@@ -1085,8 +1241,8 @@
       [tr("dos_encodings"), (d.encodings && d.encodings.length) ? d.encodings.join(", ") : "-"],
       [tr("dos_size"), `${d.file_size_human || "-"}${d.sha256_short ? " | SHA: " + d.sha256_short : ""}`],
       [tr("dos_checksum"), d.checksum_status || "-"],
-      [tr("dos_struct"), `Banks: ${d.banks_count || 0} | PTR: ${d.pointer_tables_count || 0} | VF: ${d.virtual_files_count || 0} | Free: ${d.free_space_bytes || 0} B (${d.free_space_regions || 0})`],
-      [tr("dos_assets"), `TXT: ${d.texts_total || 0} (fix ${d.texts_fixed_slot || 0} / cmp ${d.texts_variable_or_compressed || 0}) | TEX: ${d.textures_count || 0} | MED: ${d.media_count || 0} | DRM: ${d.region_locks_count || 0} | 1G: ${d.original_bugs_count || 0}`],
+      [tr("dos_struct"), `${tr("dos_banks")}: ${d.banks_count || 0} | ${tr("dos_pointers")}: ${d.pointer_tables_count || 0} | ${tr("dos_vfiles")}: ${d.virtual_files_count || 0} | ${tr("dos_free")}: ${d.free_space_bytes || 0} ${tr("dos_bytes")} (${d.free_space_regions || 0})`],
+      [tr("dos_assets"), `${tr("dos_texts")}: ${d.texts_total || 0} (${tr("dos_fixed")}: ${d.texts_fixed_slot || 0} / ${tr("dos_var_cmp")}: ${d.texts_variable_or_compressed || 0}) | ${tr("dos_textures")}: ${d.textures_count || 0} | ${tr("dos_media")}: ${d.media_count || 0} | ${tr("dos_drm")}: ${d.region_locks_count || 0} | ${tr("dos_bugs_1g")}: ${d.original_bugs_count || 0}`],
       [tr("dos_containers"), (d.containers_found && d.containers_found.length) ? d.containers_found.join(", ") : "-"],
       [tr("dos_cores"), (d.recommended_cores && d.recommended_cores.length) ? d.recommended_cores.join(", ") : "-"],
     ];
@@ -1309,7 +1465,7 @@
           <div class="cat-prog-track"><div class="cat-prog-app" style="width:${appPct}%"></div><div class="cat-prog-tr" style="width:${trOnlyPct}%"></div></div>
           <span class="pill-tag tabular">${trN}/${tot}</span>
           <span class="pill-tag tabular col-emerald">${esc(tr("st_approved_lbl"))}: ${appN}</span>
-          ${wN ? `<span class="pill-tag tabular col-amber">WARN: ${wN}</span>` : ""}
+          ${wN ? `<span class="pill-tag tabular col-amber">${esc(tr("lbl_warnings"))}: ${wN}</span>` : ""}
           ${incN ? `<span class="pill-tag tabular col-rose">${esc(tr("st_inc_lbl"))}: ${incN}</span>` : ""}
           <span class="pill-tag tabular">${esc(tr("st_gl_lbl"))}: ${(sp.glossary || []).length}</span>
           <span class="pill-tag tabular">TM: ${sp.tm_total_entries || 0}</span>
@@ -1410,7 +1566,7 @@
       const locDisplay = (!row.expanded && row.items.length > 1)
         ? `${t.location} .. ${row.items[row.items.length - 1].location}`
         : `${t.location}${t.context ? ` - ${t.context}` : ""}`;
-      const ptrPill = t.pointer_offset != null ? `<span class="tag-pill tag-ptr" title="Pointer @0x${t.pointer_offset.toString(16).toUpperCase()}">PTR</span>` : "";
+      const ptrPill = t.pointer_offset != null ? `<span class="tag-pill tag-ptr" title="${esc(tr("lbl_pointer"))} @0x${t.pointer_offset.toString(16).toUpperCase()}">${esc(tr("lbl_pointer"))}</span>` : "";
       const locHtml = t.offset != null
         ? `<div class="stext-meta-loc re-offset-link" data-jump-off="${t.offset}" title="${esc(locDisplay)}">${esc(locDisplay)}</div>`
         : `<div class="stext-meta-loc" title="${esc(locDisplay)}">${esc(locDisplay)}</div>`;
@@ -2023,9 +2179,9 @@
     bgrid.innerHTML = (sp.branches || []).map((b) => `
       <div class="branch-card ${b.is_active ? "active" : ""}">
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <b>${esc(b.name)}</b>${b.is_active ? `<span class="pill-tag">ACTIVE</span>` : ""}
+          <b>${esc(b.name)}</b>${b.is_active ? `<span class="pill-tag">${esc(tr("st_active_tag"))}</span>` : ""}
         </div>
-        <div class="shot-dim">txt:${b.modified_texts} tex:${b.modified_textures} sub:${b.modified_subtitles} | commits:${b.commits_count}</div>
+        <div class="shot-dim">${esc(tr("lbl_texts"))}: ${b.modified_texts} | ${esc(tr("lbl_textures"))}: ${b.modified_textures} | ${esc(tr("lbl_subtitles"))}: ${b.modified_subtitles} | ${esc(tr("lbl_commits"))}: ${b.commits_count}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           ${!b.is_active ? `<button class="btn-3d btn-primary btn-sm" data-sw-br="${esc(b.name)}" type="button">${esc(tr("st_switch"))}</button>` : ""}
           ${!b.is_active ? `<button class="btn-3d btn-cyan btn-sm" data-mg-br="${esc(b.name)}" type="button">${esc(tr("st_merge"))}</button>` : ""}
@@ -2039,7 +2195,7 @@
     const clist = document.getElementById("stCommitList");
     clist.innerHTML = (sp.commits || []).length ? sp.commits.map((c) => `
       <div class="dim-row" style="flex-direction:row;align-items:center;justify-content:space-between;">
-        <div><b>${esc(c.message)}</b> <span class="shot-dim tabular">${esc(formatRegionalDate(c.timestamp))} | txt:${c.changed_texts} tex:${c.changed_textures}</span></div>
+        <div><b>${esc(c.message)}</b> <span class="shot-dim tabular">${esc(formatRegionalDate(c.timestamp))} | ${esc(tr("lbl_texts"))}: ${c.changed_texts} | ${esc(tr("lbl_textures"))}: ${c.changed_textures}</span></div>
         <button class="btn-3d btn-ghost btn-sm" data-res-c="${esc(c.id)}" type="button">${esc(tr("st_restore"))}</button>
       </div>`).join("") : `<div class="empty-state">${esc(tr("history_empty"))}</div>`;
     clist.querySelectorAll("[data-res-c]").forEach((el) => { el.onclick = () => sendIpc("studio_restore_commit", { commit_id: el.dataset.resC }); });
@@ -2060,7 +2216,7 @@
     if (!shot) return;
     if (lbMode === "diff" && !shot.diff_url) lbMode = "annotated";
     document.getElementById("lbTitle").textContent = shot.filename;
-    document.getElementById("lbMeta").textContent = `${shot.width}x${shot.height} | ERR: ${shot.error_count} | WARN/CV: ${shot.warning_count + shot.suspected_count}`;
+    document.getElementById("lbMeta").textContent = `${shot.width}x${shot.height} | ${tr("badge_errors")}: ${shot.error_count} | ${tr("lbl_warnings")}: ${shot.warning_count} | ${tr("badge_cv")}: ${shot.suspected_count}`;
     const btnRef = document.getElementById("lbBtnRef");
     btnRef.classList.remove("hidden");
     btnRef.classList.toggle("is-missing", !shot.orig_ref_url);
@@ -2158,7 +2314,7 @@
   window.__stormReplacePreviewCount = (res) => {
     const el = document.getElementById("frPreviewCount");
     if (!el || !res) return;
-    el.textContent = res.ok ? String(res.count) : "ERR";
+    el.textContent = res.ok ? String(res.count) : tr("lbl_error_short");
     el.title = res.error || "";
   };
   window.__stormReHexDiffResult = (rep) => {

@@ -119,7 +119,15 @@ def verify_static_and_tests(version: str, check_artifacts: bool = False, allow_u
         + list((ROOT / "ui").glob("*.js"))
         + list((ROOT / "ui").glob("*.css"))
         + list((ROOT / "ui").glob("*.html"))
-        + [ROOT / "README.md", ROOT / "LICENSE", ROOT / "PRIVACY_POLICY.md", ROOT / "THIRD_PARTY_LICENSES.md"]
+        + [
+            ROOT / "installer" / "Program.cs",
+            ROOT / "installer" / "StormTranslateGamesAgent.Installer.csproj",
+            ROOT / "installer" / "app.manifest",
+            ROOT / "README.md",
+            ROOT / "LICENSE",
+            ROOT / "PRIVACY_POLICY.md",
+            ROOT / "THIRD_PARTY_LICENSES.md",
+        ]
         + list((ROOT / "scripts").glob("*.py"))
     )
     for sp in scan_paths:
@@ -155,6 +163,26 @@ def verify_static_and_tests(version: str, check_artifacts: bool = False, allow_u
         errs.append(f"assets/AppIcon.ico expected 9 layers, got {ico_cnt}")
 
     # 7. Optional artifact verification (Files/)
+    def check_authenticode(target: pathlib.Path, label: str) -> None:
+        ps = (
+            "$s=Get-AuthenticodeSignature -LiteralPath $env:STORM_VERIFY_TARGET; "
+            "$tsa = if ($s.TimeStamperCertificate) { 'TSA_OK' } else { 'NO_TSA' }; "
+            "$subj = if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { '' }; "
+            "$thumb = if ($s.SignerCertificate) { $s.SignerCertificate.Thumbprint } else { '' }; "
+            "Write-Output ($s.Status.ToString() + '|' + $subj + '|' + $thumb + '|' + $tsa)"
+        )
+        env = os.environ.copy()
+        env["STORM_VERIFY_TARGET"] = str(target)
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", ps],
+            text=True,
+            env=env,
+            creationflags=CREATE_NO_WINDOW,
+        ).strip()
+        print(f"AUTHENTICODE ({label}): {out}")
+        if not out.startswith(f"Valid|{EXPECTED_SUBJ}|{EXPECTED_THUMB}|TSA_OK"):
+            errs.append(f"{label} Authenticode/TSA mismatch: {out}")
+
     if check_artifacts:
         setup = ROOT / "Files" / f"STORM_TRANSLATE_GAMES_AGENT_{version}_Setup.exe"
         port = ROOT / "Files" / f"STORM_TRANSLATE_GAMES_AGENT_{version}_Portable.zip"
@@ -162,19 +190,7 @@ def verify_static_and_tests(version: str, check_artifacts: bool = False, allow_u
             if not a.is_file():
                 errs.append(f"Missing release artifact: {a.name}")
         if setup.is_file() and not allow_unsigned and os.name == "nt":
-            ps = (
-                f"$s=Get-AuthenticodeSignature -LiteralPath '{setup}'; "
-                "$tsa = if ($s.TimeStamperCertificate) { 'TSA_OK' } else { 'NO_TSA' }; "
-                "Write-Output ($s.Status.ToString() + '|' + $s.SignerCertificate.Subject + '|' + $s.SignerCertificate.Thumbprint + '|' + $tsa)"
-            )
-            out = subprocess.check_output(
-                ["powershell", "-NoProfile", "-Command", ps],
-                text=True,
-                creationflags=CREATE_NO_WINDOW,
-            ).strip()
-            print(f"AUTHENTICODE: {out}")
-            if not out.startswith(f"Valid|{EXPECTED_SUBJ}|{EXPECTED_THUMB}|TSA_OK"):
-                errs.append(f"Setup.exe Authenticode/TSA mismatch: {out}")
+            check_authenticode(setup, setup.name)
         if setup.is_file():
             # Inspect embedded payload bytes directly (zero UAC elevation required)
             raw_setup = setup.read_bytes()
@@ -186,8 +202,35 @@ def verify_static_and_tests(version: str, check_artifacts: bool = False, allow_u
             with zipfile.ZipFile(port, "r") as zf:
                 if "STORM TRANSLATE GAMES AGENT.exe" not in zf.namelist():
                     errs.append("Portable.zip missing STORM TRANSLATE GAMES AGENT.exe")
+                elif not allow_unsigned and os.name == "nt":
+                    with tempfile.TemporaryDirectory(prefix="stga_port_sig_") as tmpdir:
+                        extracted = pathlib.Path(zf.extract("STORM TRANSLATE GAMES AGENT.exe", tmpdir))
+                        check_authenticode(extracted, f"{port.name} -> STORM TRANSLATE GAMES AGENT.exe")
                 if ".portable" not in zf.namelist():
                     errs.append("Portable.zip missing .portable marker")
+        sums_file = ROOT / "Files" / "SHA256SUMS.txt"
+        if not sums_file.is_file():
+            errs.append("Missing Files/SHA256SUMS.txt")
+        else:
+            recorded: dict[str, str] = {}
+            for line in sums_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                parts = stripped.split(None, 1)
+                if len(parts) == 2:
+                    recorded[parts[1].strip()] = parts[0].strip().lower()
+            for artifact in (setup, port):
+                if artifact.is_file():
+                    expected_hash = sha256_of(artifact).lower()
+                    actual_hash = recorded.get(artifact.name)
+                    if not actual_hash:
+                        errs.append(f"Files/SHA256SUMS.txt missing entry for {artifact.name}")
+                    elif actual_hash != expected_hash:
+                        errs.append(
+                            f"Files/SHA256SUMS.txt hash mismatch for {artifact.name}: "
+                            f"recorded={actual_hash} actual={expected_hash}"
+                        )
     return errs
 
 

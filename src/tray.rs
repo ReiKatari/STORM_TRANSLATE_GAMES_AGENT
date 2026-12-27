@@ -1,5 +1,7 @@
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
@@ -14,9 +16,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, HFONT, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
-use std::path::PathBuf;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
@@ -25,14 +27,15 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, GetWindowLongPtrW, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, CW_USEDEFAULT, GWLP_USERDATA, HICON, HWND_TOPMOST, IDC_ARROW, IMAGE_ICON,
-    LR_DEFAULTSIZE, LR_SHARED, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WNDCLASSW, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW,
+    LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    CW_USEDEFAULT, GWLP_USERDATA, HICON, HWND_TOPMOST, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE,
+    LR_SHARED, MSG, MSGFLT_ALLOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONUP, WNDCLASSW, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::models::{theme_tray_colors, TrayThemeColors, UserEvent, APP_NAME};
@@ -54,15 +57,67 @@ const CMD_UPDATES: usize = 1004;
 const CMD_ABOUT: usize = 1005;
 const CMD_EXIT: usize = 1006;
 
-const MENU_WIDTH: i32 = 304;
-const ITEM_HEIGHT: i32 = 34;
-const SEP_HEIGHT: i32 = 9;
-const PAD_V: i32 = 5;
-const MENU_HEIGHT: i32 = PAD_V * 2 + ITEM_HEIGHT * 6 + SEP_HEIGHT;
+const BASE_MENU_WIDTH: i32 = 304;
+const BASE_ITEM_HEIGHT: i32 = 34;
+const BASE_SEP_HEIGHT: i32 = 9;
+const BASE_PAD_V: i32 = 5;
+const BASE_FONT_HEIGHT: i32 = 13;
 
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWCP_DONOTROUND: u32 = 1;
+
+#[derive(Clone, Copy)]
+struct TrayMetrics {
+    menu_width: i32,
+    item_height: i32,
+    sep_height: i32,
+    pad_v: i32,
+    menu_height: i32,
+    font_height: i32,
+    pad_h: i32,
+    hover_inset_x: i32,
+    bar_width: i32,
+    bar_inset_y: i32,
+    sep_inset_x: i32,
+}
+
+fn scale_dpi(base_96: i32, dpi: i32) -> i32 {
+    ((base_96 * dpi) + 48) / 96
+}
+
+fn metrics_for_dpi(dpi: i32) -> TrayMetrics {
+    let eff_dpi = if (72..=480).contains(&dpi) { dpi } else { 96 };
+    let menu_width = scale_dpi(BASE_MENU_WIDTH, eff_dpi);
+    let item_height = scale_dpi(BASE_ITEM_HEIGHT, eff_dpi);
+    let sep_height = scale_dpi(BASE_SEP_HEIGHT, eff_dpi);
+    let pad_v = scale_dpi(BASE_PAD_V, eff_dpi);
+    let menu_height = pad_v * 2 + item_height * 6 + sep_height;
+    let font_height = -((BASE_FONT_HEIGHT * eff_dpi) / 96).max(9);
+    TrayMetrics {
+        menu_width,
+        item_height,
+        sep_height,
+        pad_v,
+        menu_height,
+        font_height,
+        pad_h: scale_dpi(16, eff_dpi),
+        hover_inset_x: scale_dpi(4, eff_dpi),
+        bar_width: scale_dpi(3, eff_dpi).max(2),
+        bar_inset_y: scale_dpi(6, eff_dpi),
+        sep_inset_x: scale_dpi(12, eff_dpi),
+    }
+}
+
+unsafe fn tray_window_dpi(hwnd: HWND) -> i32 {
+    if !hwnd.is_null() {
+        let d = GetDpiForWindow(hwnd) as i32;
+        if (72..=480).contains(&d) {
+            return d;
+        }
+    }
+    96
+}
 
 #[derive(Clone)]
 struct TraySharedState {
@@ -74,6 +129,7 @@ struct TraySharedState {
 pub struct TrayHandle {
     hwnd: isize,
     shared: Arc<Mutex<TraySharedState>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl TrayHandle {
@@ -90,25 +146,45 @@ impl TrayHandle {
         if let Ok(mut s) = self.shared.lock() {
             s.tooltip = DEFAULT_TRAY_TOOLTIP.to_string();
         }
-        unsafe {
-            PostMessageW(self.hwnd as HWND, WM_UPDATE_TOOLTIP, 0, 0);
+        if self.hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(self.hwnd as HWND, WM_UPDATE_TOOLTIP, 0, 0);
+            }
         }
     }
 
     pub fn shutdown(&self) {
-        unsafe {
-            PostMessageW(self.hwnd as HWND, WM_EXIT_TRAY_THREAD, 0, 0);
+        if self.hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(self.hwnd as HWND, WM_EXIT_TRAY_THREAD, 0, 0);
+            }
         }
+        let handle = match self.thread.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(h) = handle {
+            if h.thread().id() != std::thread::current().id() {
+                let _ = h.join();
+            }
+        }
+    }
+}
+
+impl Drop for TrayHandle {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
 struct ThreadCtx {
     proxy: EventLoopProxy<UserEvent>,
     shared: Arc<Mutex<TraySharedState>>,
-    nid: NOTIFYICONDATAW,
+    nid: RefCell<NOTIFYICONDATAW>,
     menu_hwnd: HWND,
-    hovered_idx: i32,
-    tracking_mouse: bool,
+    hovered_idx: Cell<i32>,
+    tracking_mouse: Cell<bool>,
+    taskbar_created_msg: u32,
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -270,15 +346,15 @@ struct MenuRow {
     is_bold: bool,
 }
 
-fn menu_rows() -> [MenuRow; 7] {
-    let r0 = PAD_V;
-    let r1 = r0 + ITEM_HEIGHT;
-    let r2 = r1 + ITEM_HEIGHT;
-    let r3 = r2 + ITEM_HEIGHT;
-    let r4 = r3 + ITEM_HEIGHT;
-    let r5 = r4 + ITEM_HEIGHT;
-    let r6 = r5 + SEP_HEIGHT;
-    let r7 = r6 + ITEM_HEIGHT;
+fn menu_rows(m: TrayMetrics) -> [MenuRow; 7] {
+    let r0 = m.pad_v;
+    let r1 = r0 + m.item_height;
+    let r2 = r1 + m.item_height;
+    let r3 = r2 + m.item_height;
+    let r4 = r3 + m.item_height;
+    let r5 = r4 + m.item_height;
+    let r6 = r5 + m.sep_height;
+    let r7 = r6 + m.item_height;
     [
         MenuRow { top: r0, bottom: r1, cmd: Some(CMD_OPEN), is_bold: true },
         MenuRow { top: r1, bottom: r2, cmd: Some(CMD_PICK), is_bold: false },
@@ -290,8 +366,8 @@ fn menu_rows() -> [MenuRow; 7] {
     ]
 }
 
-fn hit_test_row(y: i32) -> i32 {
-    for (idx, row) in menu_rows().iter().enumerate() {
+fn hit_test_row(y: i32, m: TrayMetrics) -> i32 {
+    for (idx, row) in menu_rows(m).iter().enumerate() {
         if row.cmd.is_some() && y >= row.top && y < row.bottom {
             return idx as i32;
         }
@@ -307,10 +383,10 @@ unsafe fn set_tip_buffer(nid: &mut NOTIFYICONDATAW, text: &str) {
     nid.szTip[..n].copy_from_slice(&wide[..n]);
 }
 
-unsafe fn create_menu_font(bold: bool) -> HFONT {
+unsafe fn create_menu_font(bold: bool, font_height: i32) -> HFONT {
     let face = to_wide("Segoe UI");
     CreateFontW(
-        -13,
+        font_height,
         0,
         0,
         0,
@@ -347,6 +423,7 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
         Err(_) => (theme_tray_colors("midnight", "#8B5CF6"), "en".to_string()),
     };
     let rtl = is_rtl_lang(&lang);
+    let m = metrics_for_dpi(tray_window_dpi(hwnd));
 
     let bg_brush = CreateSolidBrush(colors.bg);
     FillRect(mem_dc, &rc, bg_brush);
@@ -363,10 +440,11 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
     DeleteObject(border_pen);
 
     let labels = menu_labels(&lang);
-    let rows = menu_rows();
+    let rows = menu_rows(m);
+    let hovered_idx = ctx.hovered_idx.get();
 
-    let font_reg = create_menu_font(false);
-    let font_bold = create_menu_font(true);
+    let font_reg = create_menu_font(false, m.font_height);
+    let font_bold = create_menu_font(true, m.font_height);
     SetBkMode(mem_dc, TRANSPARENT as i32);
 
     let draw_flags = if rtl {
@@ -377,12 +455,12 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
 
     for (idx, row) in rows.iter().enumerate() {
         if let Some(cmd) = row.cmd {
-            let hovered = idx as i32 == ctx.hovered_idx;
+            let hovered = idx as i32 == hovered_idx;
             if hovered {
                 let hrc = RECT {
-                    left: 4,
+                    left: m.hover_inset_x,
                     top: row.top + 1,
-                    right: w - 4,
+                    right: w - m.hover_inset_x,
                     bottom: row.bottom - 1,
                 };
                 let hbrush = CreateSolidBrush(colors.hover);
@@ -390,9 +468,19 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
                 DeleteObject(hbrush);
 
                 let bar_rc = if rtl {
-                    RECT { left: w - 7, top: row.top + 6, right: w - 4, bottom: row.bottom - 6 }
+                    RECT {
+                        left: w - m.hover_inset_x - m.bar_width,
+                        top: row.top + m.bar_inset_y,
+                        right: w - m.hover_inset_x,
+                        bottom: row.bottom - m.bar_inset_y,
+                    }
                 } else {
-                    RECT { left: 4, top: row.top + 6, right: 7, bottom: row.bottom - 6 }
+                    RECT {
+                        left: m.hover_inset_x,
+                        top: row.top + m.bar_inset_y,
+                        right: m.hover_inset_x + m.bar_width,
+                        bottom: row.bottom - m.bar_inset_y,
+                    }
                 };
                 let bbrush = CreateSolidBrush(colors.border);
                 FillRect(mem_dc, &bar_rc, bbrush);
@@ -413,7 +501,12 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
                 mem_dc,
                 if cmd == CMD_EXIT && hovered { 0x005E3FF4 } else { colors.text },
             );
-            let mut trc = RECT { left: 16, top: row.top, right: w - 16, bottom: row.bottom };
+            let mut trc = RECT {
+                left: m.pad_h,
+                top: row.top,
+                right: w - m.pad_h,
+                bottom: row.bottom,
+            };
             let mut wide = to_wide(text);
             let char_len = wide.len().saturating_sub(1) as i32;
             DrawTextW(mem_dc, wide.as_mut_ptr(), char_len, &mut trc, draw_flags);
@@ -422,8 +515,8 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
             let sep_y = (row.top + row.bottom) / 2;
             let sep_pen = CreatePen(PS_SOLID as i32, 1, colors.muted);
             let old_spen = SelectObject(mem_dc, sep_pen);
-            MoveToEx(mem_dc, 12, sep_y, ptr::null_mut());
-            LineTo(mem_dc, w - 12, sep_y);
+            MoveToEx(mem_dc, m.sep_inset_x, sep_y, ptr::null_mut());
+            LineTo(mem_dc, w - m.sep_inset_x, sep_y);
             SelectObject(mem_dc, old_spen);
             DeleteObject(sep_pen);
         }
@@ -438,7 +531,26 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
     EndPaint(hwnd, &ps);
 }
 
-unsafe fn show_popup_menu(ctx: &mut ThreadCtx) {
+fn clamp_popup_pos(pt: POINT, wa: RECT, m: TrayMetrics) -> (i32, i32) {
+    let mut x = pt.x;
+    let mut y = pt.y - m.menu_height;
+    let margin = 4;
+    if x + m.menu_width > wa.right {
+        x = wa.right - m.menu_width - margin;
+    }
+    if x < wa.left {
+        x = wa.left + margin;
+    }
+    if y < wa.top {
+        y = pt.y + margin;
+    }
+    if y + m.menu_height > wa.bottom {
+        y = wa.bottom - m.menu_height - margin;
+    }
+    (x, y)
+}
+
+unsafe fn show_popup_menu(ctx: &ThreadCtx) {
     let mut pt: POINT = std::mem::zeroed();
     GetCursorPos(&mut pt);
     let border_col = ctx
@@ -446,53 +558,68 @@ unsafe fn show_popup_menu(ctx: &mut ThreadCtx) {
         .lock()
         .map(|s| s.colors.border)
         .unwrap_or(0x00F65C8B);
+    let menu_hwnd = ctx.menu_hwnd;
     let corner = DWMWCP_DONOTROUND;
     let _ = DwmSetWindowAttribute(
-        ctx.menu_hwnd,
+        menu_hwnd,
         DWMWA_WINDOW_CORNER_PREFERENCE,
         &corner as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
     let _ = DwmSetWindowAttribute(
-        ctx.menu_hwnd,
+        menu_hwnd,
         DWMWA_BORDER_COLOR,
         &border_col as *const u32 as *const _,
         std::mem::size_of::<u32>() as u32,
     );
 
+    let dpi_before = tray_window_dpi(menu_hwnd);
+    let mut m = metrics_for_dpi(dpi_before);
+
     let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    let (mut x, mut y) = (pt.x, pt.y - MENU_HEIGHT);
-    if GetMonitorInfoW(mon, &mut mi) != 0 {
-        let wa = mi.rcWork;
-        if x + MENU_WIDTH > wa.right {
-            x = wa.right - MENU_WIDTH - 4;
-        }
-        if x < wa.left {
-            x = wa.left + 4;
-        }
-        if y < wa.top {
-            y = pt.y + 4;
-        }
-        if y + MENU_HEIGHT > wa.bottom {
-            y = wa.bottom - MENU_HEIGHT - 4;
-        }
-    }
-    ctx.hovered_idx = -1;
-    ctx.tracking_mouse = false;
+    let has_mon = GetMonitorInfoW(mon, &mut mi) != 0;
+    let (mut x, mut y) = if has_mon {
+        clamp_popup_pos(pt, mi.rcWork, m)
+    } else {
+        (pt.x, pt.y - m.menu_height)
+    };
+
+    ctx.hovered_idx.set(-1);
+    ctx.tracking_mouse.set(false);
     SetWindowPos(
-        ctx.menu_hwnd,
+        menu_hwnd,
         HWND_TOPMOST,
         x,
         y,
-        MENU_WIDTH,
-        MENU_HEIGHT,
+        m.menu_width,
+        m.menu_height,
         SWP_SHOWWINDOW | SWP_NOACTIVATE,
     );
-    ShowWindow(ctx.menu_hwnd, SW_SHOW);
-    SetForegroundWindow(ctx.menu_hwnd);
-    InvalidateRect(ctx.menu_hwnd, ptr::null(), 0);
+
+    let dpi_after = tray_window_dpi(menu_hwnd);
+    if dpi_after != dpi_before {
+        m = metrics_for_dpi(dpi_after);
+        if has_mon {
+            (x, y) = clamp_popup_pos(pt, mi.rcWork, m);
+        } else {
+            y = pt.y - m.menu_height;
+        }
+        SetWindowPos(
+            menu_hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            m.menu_width,
+            m.menu_height,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        );
+    }
+
+    ShowWindow(menu_hwnd, SW_SHOW);
+    SetForegroundWindow(menu_hwnd);
+    InvalidateRect(menu_hwnd, ptr::null(), 0);
 }
 
 unsafe extern "system" fn menu_wnd_proc(
@@ -501,11 +628,11 @@ unsafe extern "system" fn menu_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ThreadCtx;
+    let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const ThreadCtx;
     if ctx_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let ctx = &mut *ctx_ptr;
+    let ctx = &*ctx_ptr;
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
@@ -513,7 +640,7 @@ unsafe extern "system" fn menu_wnd_proc(
             0
         }
         WM_MOUSEMOVE => {
-            if !ctx.tracking_mouse {
+            if !ctx.tracking_mouse.get() {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -521,30 +648,32 @@ unsafe extern "system" fn menu_wnd_proc(
                     dwHoverTime: 0,
                 };
                 TrackMouseEvent(&mut tme);
-                ctx.tracking_mouse = true;
+                ctx.tracking_mouse.set(true);
             }
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let hit = hit_test_row(y);
-            if hit != ctx.hovered_idx {
-                ctx.hovered_idx = hit;
+            let m = metrics_for_dpi(tray_window_dpi(hwnd));
+            let hit = hit_test_row(y, m);
+            if hit != ctx.hovered_idx.get() {
+                ctx.hovered_idx.set(hit);
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
             0
         }
         WM_MOUSELEAVE => {
-            ctx.tracking_mouse = false;
-            if ctx.hovered_idx != -1 {
-                ctx.hovered_idx = -1;
+            ctx.tracking_mouse.set(false);
+            if ctx.hovered_idx.get() != -1 {
+                ctx.hovered_idx.set(-1);
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
             0
         }
         WM_LBUTTONUP => {
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let hit = hit_test_row(y);
+            let m = metrics_for_dpi(tray_window_dpi(hwnd));
+            let hit = hit_test_row(y, m);
             ShowWindow(hwnd, SW_HIDE);
             if hit >= 0 {
-                if let Some(cmd) = menu_rows()[hit as usize].cmd {
+                if let Some(cmd) = menu_rows(m)[hit as usize].cmd {
                     match cmd {
                         CMD_OPEN => {
                             let _ = ctx.proxy.send_event(UserEvent::ShowMain);
@@ -588,6 +717,10 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             0
         }
+        WM_DESTROY => {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -598,11 +731,11 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ThreadCtx;
+    let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const ThreadCtx;
     if ctx_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let ctx = &mut *ctx_ptr;
+    let ctx = &*ctx_ptr;
     match msg {
         WM_TRAY_ICON => {
             let ev = (lparam & 0xFFFF) as u32;
@@ -620,8 +753,12 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_UPDATE_TOOLTIP => {
             // Law 33: always enforce clean APP_NAME without version or suffixes.
-            set_tip_buffer(&mut ctx.nid, DEFAULT_TRAY_TOOLTIP);
-            Shell_NotifyIconW(NIM_MODIFY, &ctx.nid);
+            let nid_copy = {
+                let mut nid = ctx.nid.borrow_mut();
+                set_tip_buffer(&mut nid, DEFAULT_TRAY_TOOLTIP);
+                *nid
+            };
+            Shell_NotifyIconW(NIM_MODIFY, &nid_copy);
             0
         }
         WM_RESTORE_MAIN => {
@@ -633,16 +770,22 @@ unsafe extern "system" fn tray_wnd_proc(
             let cds = lparam as *const COPYDATASTRUCT;
             if !cds.is_null() {
                 let data = &*cds;
-                if data.dwData == WM_COPYDATA_MAGIC && !data.lpData.is_null() && data.cbData > 0 && data.cbData <= 65_536 {
-                    let bytes = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize);
+                if data.dwData == WM_COPYDATA_MAGIC
+                    && !data.lpData.is_null()
+                    && data.cbData > 0
+                    && data.cbData <= 65_536
+                {
+                    let bytes =
+                        std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize);
                     if let Ok(text) = std::str::from_utf8(bytes) {
-                        let paths: Vec<PathBuf> = text
+                        let raw_paths: Vec<PathBuf> = text
                             .lines()
                             .map(|l| l.trim())
-                            .filter(|l| !l.is_empty())
+                            .filter(|l| !l.is_empty() && crate::dnd::is_safe_local_drop_path(l))
                             .map(PathBuf::from)
                             .filter(|p| p.exists())
                             .collect();
+                        let paths = crate::dnd::normalize_dropped_paths(raw_paths);
                         ShowWindow(ctx.menu_hwnd, SW_HIDE);
                         let _ = ctx.proxy.send_event(UserEvent::ShowMain);
                         if !paths.is_empty() {
@@ -654,8 +797,9 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             0
         }
-        WM_EXIT_TRAY_THREAD => {
-            Shell_NotifyIconW(NIM_DELETE, &ctx.nid);
+        WM_CLOSE | WM_EXIT_TRAY_THREAD => {
+            let nid_copy = *ctx.nid.borrow();
+            Shell_NotifyIconW(NIM_DELETE, &nid_copy);
             if !ctx.menu_hwnd.is_null() {
                 DestroyWindow(ctx.menu_hwnd);
             }
@@ -664,10 +808,19 @@ unsafe extern "system" fn tray_wnd_proc(
             0
         }
         WM_DESTROY => {
-            Shell_NotifyIconW(NIM_DELETE, &ctx.nid);
+            let nid_copy = *ctx.nid.borrow();
+            Shell_NotifyIconW(NIM_DELETE, &nid_copy);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             0
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            if ctx.taskbar_created_msg != 0 && msg == ctx.taskbar_created_msg {
+                let nid_copy = *ctx.nid.borrow();
+                Shell_NotifyIconW(NIM_ADD, &nid_copy);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 
@@ -685,7 +838,7 @@ pub fn spawn_tray(
     let shared_clone = Arc::clone(&shared);
     let (tx, rx) = std::sync::mpsc::channel::<isize>();
 
-    std::thread::Builder::new()
+    let join_handle = std::thread::Builder::new()
         .name("storm-tray".to_string())
         .spawn(move || unsafe {
             let hinst = GetModuleHandleW(ptr::null());
@@ -708,6 +861,9 @@ pub fn spawn_tray(
             };
             RegisterClassW(&wc_menu);
 
+            let taskbar_created_msg =
+                RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
+
             let tray_hwnd = CreateWindowExW(
                 0,
                 tray_cls.as_ptr(),
@@ -722,6 +878,27 @@ pub fn spawn_tray(
                 hinst,
                 ptr::null_mut(),
             );
+            if tray_hwnd.is_null() {
+                let _ = tx.send(0);
+                return;
+            }
+
+            // Law 68 UIPI: allow Medium-IL second instance to send WM_COPYDATA / WM_RESTORE_MAIN
+            // to an Elevated first instance on tray_hwnd only (never process-wide WM_COPYDATA).
+            let _ = ChangeWindowMessageFilterEx(
+                tray_hwnd,
+                WM_COPYDATA,
+                MSGFLT_ALLOW,
+                ptr::null_mut(),
+            );
+            let _ = ChangeWindowMessageFilterEx(
+                tray_hwnd,
+                WM_RESTORE_MAIN,
+                MSGFLT_ALLOW,
+                ptr::null_mut(),
+            );
+
+            let init_metrics = metrics_for_dpi(tray_window_dpi(tray_hwnd));
             let menu_hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 menu_cls.as_ptr(),
@@ -729,20 +906,22 @@ pub fn spawn_tray(
                 WS_POPUP | WS_CLIPSIBLINGS,
                 0,
                 0,
-                MENU_WIDTH,
-                MENU_HEIGHT,
+                init_metrics.menu_width,
+                init_metrics.menu_height,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 hinst,
                 ptr::null_mut(),
             );
-            let corner = DWMWCP_DONOTROUND;
-            let _ = DwmSetWindowAttribute(
-                menu_hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &corner as *const u32 as *const _,
-                std::mem::size_of::<u32>() as u32,
-            );
+            if !menu_hwnd.is_null() {
+                let corner = DWMWCP_DONOTROUND;
+                let _ = DwmSetWindowAttribute(
+                    menu_hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &corner as *const u32 as *const _,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
 
             let icon_handle = LoadImageW(
                 hinst,
@@ -766,14 +945,17 @@ pub fn spawn_tray(
             let ctx = Box::new(ThreadCtx {
                 proxy,
                 shared: shared_clone,
-                nid,
+                nid: RefCell::new(nid),
                 menu_hwnd,
-                hovered_idx: -1,
-                tracking_mouse: false,
+                hovered_idx: Cell::new(-1),
+                tracking_mouse: Cell::new(false),
+                taskbar_created_msg,
             });
             let ctx_ptr = Box::into_raw(ctx);
             SetWindowLongPtrW(tray_hwnd, GWLP_USERDATA, ctx_ptr as isize);
-            SetWindowLongPtrW(menu_hwnd, GWLP_USERDATA, ctx_ptr as isize);
+            if !menu_hwnd.is_null() {
+                SetWindowLongPtrW(menu_hwnd, GWLP_USERDATA, ctx_ptr as isize);
+            }
 
             let _ = tx.send(tray_hwnd as isize);
 
@@ -785,10 +967,18 @@ pub fn spawn_tray(
 
             let _ = Box::from_raw(ctx_ptr);
         })
-        .expect("Failed to spawn tray thread");
+        .ok();
 
-    let hwnd = rx.recv().unwrap_or(0);
-    TrayHandle { hwnd, shared }
+    let hwnd = if join_handle.is_some() {
+        rx.recv().unwrap_or(0)
+    } else {
+        0
+    };
+    TrayHandle {
+        hwnd,
+        shared,
+        thread: Mutex::new(join_handle),
+    }
 }
 
 #[cfg(test)]
@@ -801,6 +991,33 @@ mod tests {
         assert!(!DEFAULT_TRAY_TOOLTIP.contains('_'));
         assert!(!DEFAULT_TRAY_TOOLTIP.chars().any(|c| c.is_ascii_digit()));
         assert_eq!(DEFAULT_TRAY_TOOLTIP, DEFAULT_TRAY_TOOLTIP.to_ascii_uppercase());
+    }
+
+    #[test]
+    fn tray_dpi_metrics_scale_cleanly_at_100_to_250_percent() {
+        let m96 = metrics_for_dpi(96);
+        assert_eq!(m96.menu_width, 304);
+        assert_eq!(m96.item_height, 34);
+        assert_eq!(m96.font_height, -13);
+
+        let m144 = metrics_for_dpi(144);
+        assert_eq!(m144.menu_width, 456);
+        assert_eq!(m144.item_height, 51);
+        assert_eq!(m144.font_height, -19);
+
+        let m192 = metrics_for_dpi(192);
+        assert_eq!(m192.menu_width, 608);
+        assert_eq!(m192.item_height, 68);
+        assert_eq!(m192.font_height, -26);
+
+        let m240 = metrics_for_dpi(240);
+        assert_eq!(m240.menu_width, 760);
+        assert_eq!(m240.item_height, 85);
+        assert_eq!(m240.font_height, -32);
+
+        let fallback = metrics_for_dpi(0);
+        assert_eq!(fallback.menu_width, 304);
+        assert_eq!(fallback.font_height, -13);
     }
 
     #[test]

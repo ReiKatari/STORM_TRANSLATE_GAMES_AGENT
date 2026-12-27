@@ -802,29 +802,36 @@ namespace StormTranslateGamesAgent.Installer
         }
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetComboBoxInfo(IntPtr hwndCombo, ref COMBOBOXINFO pcbi);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetCursorPos(out POINT lpPoint);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, [MarshalAs(UnmanagedType.Bool)] bool bErase);
 
@@ -1186,6 +1193,7 @@ namespace StormTranslateGamesAgent.Installer
     internal static class EmbeddedFonts
     {
         [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr AddFontMemResourceEx(IntPtr pbFont, uint cbFont, IntPtr pdv, [In] ref uint pcFonts);
 
         private static readonly List<System.Drawing.Text.PrivateFontCollection> _collections = new();
@@ -1296,12 +1304,12 @@ namespace StormTranslateGamesAgent.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM TRANSLATE GAMES AGENT";
-        private const string AppVersion = "2.8.2";
-        private const string LegacyUninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT";
+        private const string AppVersion = "2.8.3";
+        internal const string LegacyUninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT";
         private const string AppFolderName = "STORM TRANSLATE GAMES AGENT";
-        private const string ExeName = "STORM TRANSLATE GAMES AGENT.exe";
-        private const string UninstallExeName = "Uninstall.exe";
-        private const string UninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM TRANSLATE GAMES AGENT";
+        internal const string ExeName = "STORM TRANSLATE GAMES AGENT.exe";
+        internal const string UninstallExeName = "Uninstall.exe";
+        internal const string UninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM TRANSLATE GAMES AGENT";
 
         private static readonly LangPack[] Languages = BuildLanguages();
 
@@ -1352,30 +1360,43 @@ namespace StormTranslateGamesAgent.Installer
         private string? detectedInstallLocation;
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+        [DllImport("ole32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int RevokeDragDrop(IntPtr hwnd);
+
         [DllImport("shell32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern void DragAcceptFiles(IntPtr hwnd, bool fAccept);
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern uint DragQueryFile(IntPtr hDrop, uint iFile, System.Text.StringBuilder? lpszFile, int cch);
 
         [DllImport("shell32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern void DragFinish(IntPtr hDrop);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint message, uint action, IntPtr pChangeFilterStruct);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool ChangeWindowMessageFilter(uint message, uint action);
 
         [DllImport("shell32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern void SHChangeNotify(int wEventId, int uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DeleteFileW(string name);
 
@@ -1387,42 +1408,52 @@ namespace StormTranslateGamesAgent.Installer
         private const int SHCNF_IDLIST = 0x0000;
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr GetShellWindow();
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr GetCurrentProcess();
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr hObject);
 
         [DllImport("advapi32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
 
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool LookupPrivilegeValueW(string? lpSystemName, string lpName, out LUID lpLuid);
 
         [DllImport("advapi32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool AdjustTokenPrivileges(
             IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState,
             uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
 
         [DllImport("advapi32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DuplicateTokenEx(
             IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes,
             int ImpersonationLevel, int TokenType, out IntPtr phNewToken);
 
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CreateProcessWithTokenW(
             IntPtr hToken, uint dwLogonFlags, string? lpApplicationName, string? lpCommandLine,
@@ -1501,7 +1532,7 @@ namespace StormTranslateGamesAgent.Installer
                     if (shellPid != 0)
                     {
                         hShellProc = OpenProcess(PROCESS_QUERY_INFORMATION, false, shellPid);
-                        if (hShellProc != IntPtr.Zero && OpenProcessToken(hShellProc, TOKEN_DUPLICATE, out hShellToken))
+                        if (hShellProc != IntPtr.Zero && OpenProcessToken(hShellProc, TOKEN_DUPLICATE | TOKEN_QUERY, out hShellToken))
                         {
                             uint desiredAccess = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY
                                                | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
@@ -1509,7 +1540,7 @@ namespace StormTranslateGamesAgent.Installer
                             {
                                 var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>() };
                                 if (CreateProcessWithTokenW(
-                                        hPrimaryToken, LOGON_WITH_PROFILE, exePath, null, 0,
+                                        hPrimaryToken, LOGON_WITH_PROFILE, exePath, $"\"{exePath}\"", 0,
                                         IntPtr.Zero, string.IsNullOrWhiteSpace(workingDir) ? Path.GetDirectoryName(exePath) : workingDir,
                                         ref si, out var pi))
                                 {
@@ -1536,7 +1567,7 @@ namespace StormTranslateGamesAgent.Installer
             {
                 Process.Start(new ProcessStartInfo
                 {
-                    FileName = "explorer.exe",
+                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
                     Arguments = $"\"{exePath}\"",
                     UseShellExecute = true
                 });
@@ -2144,17 +2175,20 @@ namespace StormTranslateGamesAgent.Installer
             return Languages[1]; // en
         }
 
-        private static string? DetectExistingInstall()
+        internal static string? DetectExistingInstall()
         {
-            foreach (var sub in new[] { UninstallSubKey, @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_TRANSLATE_GAMES_AGENT" })
+            foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
             {
-                try
+                foreach (var sub in new[] { UninstallSubKey, LegacyUninstallSubKey })
                 {
-                    using var k = Registry.CurrentUser.OpenSubKey(sub);
-                    var loc = k?.GetValue("InstallLocation") as string;
-                    if (!string.IsNullOrWhiteSpace(loc)) return loc;
+                    try
+                    {
+                        using var k = root.OpenSubKey(sub);
+                        var loc = k?.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrWhiteSpace(loc)) return loc;
+                    }
+                    catch { }
                 }
-                catch { }
             }
             return null;
         }
@@ -2205,6 +2239,7 @@ namespace StormTranslateGamesAgent.Installer
             {
                 int dark = isDayTheme ? 0 : 1;
                 DwmSetWindowAttribute(this.Handle, 20, ref dark, sizeof(int));
+                try { RevokeDragDrop(this.Handle); } catch { }
                 DragAcceptFiles(this.Handle, true);
                 ChangeWindowMessageFilterEx(this.Handle, WM_DROPFILES, MSGFLT_ALLOW, IntPtr.Zero);
                 ChangeWindowMessageFilterEx(this.Handle, WM_COPYDATA, MSGFLT_ALLOW, IntPtr.Zero);
@@ -2275,7 +2310,7 @@ namespace StormTranslateGamesAgent.Installer
             this.StartPosition = FormStartPosition.CenterScreen;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
-            this.AllowDrop = true;
+            this.AllowDrop = false;
             this.BackColor = Color.FromArgb(13, 11, 24);
             this.ForeColor = Color.FromArgb(248, 250, 252);
             this.Font = new Font("Century Gothic", 9.3f, FontStyle.Regular);
@@ -2887,6 +2922,15 @@ namespace StormTranslateGamesAgent.Installer
                 }
             }
 
+            try
+            {
+                foreach (var stale in Directory.EnumerateFiles(opts.TargetDir, "*.old_storm", SearchOption.AllDirectories))
+                {
+                    try { File.Delete(stale); } catch { }
+                }
+            }
+            catch { }
+
             string targetExe = Path.Combine(opts.TargetDir, ExeName);
             string targetCer = Path.Combine(opts.TargetDir, "STORM_SERTIFICATE.cer");
 
@@ -3000,13 +3044,17 @@ namespace StormTranslateGamesAgent.Installer
         internal static void PerformUninstall(string installDir, bool silent)
         {
             var lp = FindPack(DetectOsLanguageCode());
-            foreach (var pName in new[] { "STORM TRANSLATE GAMES AGENT", "storm_translate_games_agent" })
+            try
             {
-                foreach (var p in Process.GetProcessesByName(pName))
+                foreach (var pName in new[] { "STORM TRANSLATE GAMES AGENT", "storm_translate_games_agent" })
                 {
-                    try { p.Kill(); p.WaitForExit(1500); } catch { }
+                    foreach (var p in Process.GetProcessesByName(pName))
+                    {
+                        try { p.Kill(); p.WaitForExit(1500); } catch { }
+                    }
                 }
             }
+            catch { }
 
             RemoveFirewallRules(AppDisplayName);
             try
@@ -3025,12 +3073,10 @@ namespace StormTranslateGamesAgent.Installer
             {
                 Registry.CurrentUser.DeleteSubKeyTree(UninstallSubKey, throwOnMissingSubKey: false);
                 Registry.CurrentUser.DeleteSubKeyTree(LegacyUninstallSubKey, throwOnMissingSubKey: false);
+                Registry.LocalMachine.DeleteSubKeyTree(UninstallSubKey, throwOnMissingSubKey: false);
+                Registry.LocalMachine.DeleteSubKeyTree(LegacyUninstallSubKey, throwOnMissingSubKey: false);
                 string legacyStartLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), $"{AppDisplayName}.lnk");
                 if (File.Exists(legacyStartLnk)) File.Delete(legacyStartLnk);
-            }
-            catch { }
-            try
-            {
             }
             catch { }
 
@@ -3038,7 +3084,7 @@ namespace StormTranslateGamesAgent.Installer
             if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
             {
                 string full = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                bool hasAppMarker = File.Exists(Path.Combine(full, ExeName));
+                bool hasAppMarker = File.Exists(Path.Combine(full, ExeName)) || File.Exists(Path.Combine(full, UninstallExeName));
                 bool isUnsafeRoot =
                     string.IsNullOrWhiteSpace(full)
                     || string.Equals(full, Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
@@ -3061,15 +3107,16 @@ namespace StormTranslateGamesAgent.Installer
 
             if (safeCleanupDir != null)
             {
-                // Safe deferred self-cleanup after dialog closes (zero shell injection)
-                string psScript = $"Start-Sleep -Milliseconds 900; Remove-Item -LiteralPath '{safeCleanupDir.Replace("'", "''")}' -Recurse -Force -ErrorAction SilentlyContinue";
+                // Safe deferred self-cleanup via environment variable (zero PowerShell quoting/Unicode quote injection)
+                string psScript = "for ($i = 0; $i -lt 15; $i++) { Start-Sleep -Milliseconds 250; Remove-Item -LiteralPath $env:STORM_UNINSTALL_DIR -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Test-Path -LiteralPath $env:STORM_UNINSTALL_DIR)) { break } }";
                 var psi = new ProcessStartInfo
                 {
-                    FileName = "powershell.exe",
+                    FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     WindowStyle = ProcessWindowStyle.Hidden
                 };
+                psi.Environment["STORM_UNINSTALL_DIR"] = safeCleanupDir;
                 psi.ArgumentList.Add("-NoProfile");
                 psi.ArgumentList.Add("-WindowStyle");
                 psi.ArgumentList.Add("Hidden");
@@ -3110,7 +3157,7 @@ namespace StormTranslateGamesAgent.Installer
             {
                 var psi = new ProcessStartInfo
                 {
-                    FileName = "netsh",
+                    FileName = Path.Combine(Environment.SystemDirectory, "netsh.exe"),
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
@@ -3196,7 +3243,9 @@ namespace StormTranslateGamesAgent.Installer
             {
                 if (a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase) || a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase))
                     uninstall = true;
-                else if (a.Equals("/S", StringComparison.OrdinalIgnoreCase) || a.Equals("--silent", StringComparison.OrdinalIgnoreCase))
+                else if (a.Equals("/S", StringComparison.OrdinalIgnoreCase)
+                    || a.Equals("--silent", StringComparison.OrdinalIgnoreCase)
+                    || a.Equals("/silent", StringComparison.OrdinalIgnoreCase))
                     silent = true;
             }
 
@@ -3230,7 +3279,8 @@ namespace StormTranslateGamesAgent.Installer
                 if (string.IsNullOrWhiteSpace(dir))
                 {
                     string candidate = AppDomain.CurrentDomain.BaseDirectory;
-                    if (File.Exists(Path.Combine(candidate, "STORM TRANSLATE GAMES AGENT.exe")))
+                    if (File.Exists(Path.Combine(candidate, InstallerForm.ExeName))
+                        || File.Exists(Path.Combine(candidate, InstallerForm.UninstallExeName)))
                         dir = candidate;
                 }
                 InstallerForm.PerformUninstall(dir, silent);
@@ -3245,11 +3295,19 @@ namespace StormTranslateGamesAgent.Installer
             }
             if (silent || autoRun)
             {
-                string target = InstallerForm.GetDefaultStandardPath(null);
-                InstallerForm.PerformInstall(new InstallerForm.InstallOptions(target, false, true, true, true, true));
+                string target = InstallerForm.GetDefaultStandardPath(InstallerForm.DetectExistingInstall());
+                try
+                {
+                    InstallerForm.PerformInstall(new InstallerForm.InstallOptions(target, false, true, true, true, true));
+                }
+                catch
+                {
+                    Environment.ExitCode = 1;
+                    return;
+                }
                 if (autoRun)
                 {
-                    string exePath = Path.Combine(target, "STORM TRANSLATE GAMES AGENT.exe");
+                    string exePath = Path.Combine(target, InstallerForm.ExeName);
                     if (File.Exists(exePath))
                     {
                         InstallerForm.LaunchAppDeElevated(exePath, target);

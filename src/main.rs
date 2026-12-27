@@ -7,6 +7,7 @@ mod dnd;
 mod embedded_fonts;
 mod emulator_bridge;
 mod exporter;
+mod libretro_host;
 mod models;
 mod platforms;
 mod qa_runner;
@@ -35,13 +36,13 @@ use base64::Engine;
 use chrono::Local;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tao::dpi::{LogicalPosition, LogicalSize};
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, Window, WindowBuilder};
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, POINT};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, POINT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -59,10 +60,11 @@ use wry::http::{header::CONTENT_TYPE, Response};
 use wry::{DragDropEvent, WebContext, WebViewBuilder};
 
 use crate::models::{
-    clean_windows_path, sanitize_no_emdash, AppSettings, AppStatePayload, AuditIssue,
-    AuditSession, BBoxPx, GateMetaView, HistoryEntry, IssueOrigin, IssueSeverity, LevelMetaView,
-    LibraryGameItem, RuleStats, ScreenshotRecord, SubtitleCue, UpdateInfo, UserEvent,
-    ALL_DIMENSIONS, ALL_GATES, ALL_LEVELS, APP_NAME, CURRENT_RULES_VERSION, SHORT_BRAND,
+    clean_windows_path, sanitize_no_emdash, AppSettings, AppStatePayload, AuditCoverageSummary,
+    AuditIssue, AuditSession, BBoxPx, GateMetaView, HistoryEntry, IssueOrigin, IssueSeverity,
+    LevelMetaView, LibraryGameItem, RuleStats, ScreenshotRecord, SubtitleCue, UpdateInfo,
+    UserEvent, ALL_DIMENSIONS, ALL_GATES, ALL_LEVELS, APP_NAME, CURRENT_RULES_VERSION,
+    SHORT_BRAND,
 };
 
 const API_KEY_SENTINEL: &str = "__DPAPI_STORED__";
@@ -94,6 +96,8 @@ struct BackendState {
     batch_dossiers: Vec<crate::models::BatchEntry>,
     update_info: Option<UpdateInfo>,
     verified_update_path: Option<PathBuf>,
+    geometry_dirty_at: Option<Instant>,
+    geometry_flush_scheduled: bool,
 }
 
 #[derive(Clone)]
@@ -175,14 +179,36 @@ fn init_dpi_awareness_safe() {
     }
 }
 
-fn activate_existing_instance(cli_paths: &[PathBuf]) -> bool {
+struct SingleInstanceGuard(HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn activate_existing_instance(cli_paths: &[PathBuf]) -> Option<SingleInstanceGuard> {
     unsafe {
         let name = to_wide("Local\\STORM_TRANSLATE_GAMES_AGENT_SINGLE_V1");
-        let _mutex = CreateMutexW(ptr::null(), 1, name.as_ptr());
+        let mutex_handle = CreateMutexW(ptr::null(), 1, name.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _dup_guard = SingleInstanceGuard(mutex_handle);
             let _ = AllowSetForegroundWindow(ASFW_ANY);
             let cls = to_wide(tray::TRAY_HOST_CLASS);
-            let tray_hwnd = FindWindowW(cls.as_ptr(), ptr::null());
+            let mut tray_hwnd = FindWindowW(cls.as_ptr(), ptr::null());
+            if tray_hwnd.is_null() {
+                for _ in 0..3 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    tray_hwnd = FindWindowW(cls.as_ptr(), ptr::null());
+                    if !tray_hwnd.is_null() {
+                        break;
+                    }
+                }
+            }
             if !tray_hwnd.is_null() {
                 if !cli_paths.is_empty() {
                     let joined = cli_paths
@@ -209,7 +235,7 @@ fn activate_existing_instance(cli_paths: &[PathBuf]) -> bool {
                 } else {
                     let _ = PostMessageW(tray_hwnd, tray::WM_RESTORE_MAIN, 0, 0);
                 }
-                return true;
+                return None;
             }
             unsafe extern "system" fn enum_proc(hwnd: HWND, _lp: LPARAM) -> BOOL {
                 if IsWindowVisible(hwnd) == 0 && IsIconic(hwnd) == 0 {
@@ -232,10 +258,10 @@ fn activate_existing_instance(cli_paths: &[PathBuf]) -> bool {
                 1
             }
             EnumWindows(Some(enum_proc), 0);
-            return true;
+            return None;
         }
+        Some(SingleInstanceGuard(mutex_handle))
     }
-    false
 }
 
 fn load_window_icon() -> Option<Icon> {
@@ -244,8 +270,8 @@ fn load_window_icon() -> Option<Icon> {
     Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
-fn compute_initial_geometry(window: &Window, settings: &AppSettings) -> (LogicalSize<f64>, Option<LogicalPosition<f64>>, bool) {
-    // Law 70: Restore persisted window coordinates & monitor-clamped geometry
+fn compute_initial_geometry(window: &Window, settings: &AppSettings) -> (PhysicalSize<u32>, Option<PhysicalPosition<i32>>, bool) {
+    // Law 70: Restore persisted physical coordinates & monitor-clamped geometry for mixed-DPI accuracy
     if let (Some(sx), Some(sy), Some(sw), Some(sh)) = (settings.window_x, settings.window_y, settings.window_w, settings.window_h) {
         if sw >= 1140 && sh >= 680 {
             let mut clamped_x = sx;
@@ -267,40 +293,43 @@ fn compute_initial_geometry(window: &Window, settings: &AppSettings) -> (Logical
                     clamped_y = clamped_y.clamp(wa.top, wa.bottom - clamped_h);
                 }
             }
-            let scale = window.scale_factor().max(1.0);
             return (
-                LogicalSize::new((clamped_w as f64) / scale, (clamped_h as f64) / scale),
-                Some(LogicalPosition::new((clamped_x as f64) / scale, (clamped_y as f64) / scale)),
+                PhysicalSize::new(clamped_w.max(1140) as u32, clamped_h.max(680) as u32),
+                Some(PhysicalPosition::new(clamped_x, clamped_y)),
                 settings.window_maximized,
             );
         }
     }
     if let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) {
-        let scale = m.scale_factor();
+        let scale = m.scale_factor().max(1.0);
         let phys = m.size();
-        let lw = phys.width as f64 / scale;
-        let lh = phys.height as f64 / scale;
-        let w = (lw * 0.88).clamp(1280.0, 1520.0);
-        let h = (lh * 0.88).clamp(800.0, 940.0);
+        let min_w = (1280.0 * scale).round() as u32;
+        let max_w = (1520.0 * scale).round() as u32;
+        let min_h = (800.0 * scale).round() as u32;
+        let max_h = (940.0 * scale).round() as u32;
+        let w = ((phys.width as f64) * 0.88)
+            .round()
+            .clamp(min_w.min(phys.width) as f64, max_w.min(phys.width) as f64) as u32;
+        let h = ((phys.height as f64) * 0.88)
+            .round()
+            .clamp(min_h.min(phys.height) as f64, max_h.min(phys.height) as f64) as u32;
         let pos = m.position();
-        let x = (pos.x as f64 / scale) + (lw - w) / 2.0;
-        let y = (pos.y as f64 / scale) + (lh - h) / 2.0;
+        let x = pos.x + ((phys.width as i32 - w as i32) / 2);
+        let y = pos.y + ((phys.height as i32 - h as i32) / 2);
         return (
-            LogicalSize::new(w, h),
-            Some(LogicalPosition::new(x, y)),
+            PhysicalSize::new(w, h),
+            Some(PhysicalPosition::new(x, y)),
             settings.window_maximized,
         );
     }
-    (LogicalSize::new(1360.0, 860.0), None, settings.window_maximized)
+    (PhysicalSize::new(1360, 860), None, settings.window_maximized)
 }
 
-fn persist_window_geometry(ctrl: &AppController, window: &Window) {
+fn capture_window_geometry_in_state(st: &mut BackendState, window: &Window) {
     let is_max = window.is_maximized();
-    let is_min = window.is_minimized();
-    if is_min {
+    if window.is_minimized() {
         return;
     }
-    let mut st = ctrl.lock_state();
     st.settings.window_maximized = is_max;
     if !is_max {
         if let Ok(pos) = window.outer_position() {
@@ -313,7 +342,60 @@ fn persist_window_geometry(ctrl: &AppController, window: &Window) {
             }
         }
     }
-    let _ = storage::save_settings(&st.settings);
+}
+
+fn persist_window_geometry(ctrl: &AppController, window: &Window) {
+    if window.is_minimized() {
+        return;
+    }
+    let need_spawn = {
+        let mut st = ctrl.lock_state();
+        capture_window_geometry_in_state(&mut st, window);
+        st.geometry_dirty_at = Some(Instant::now());
+        if st.geometry_flush_scheduled {
+            false
+        } else {
+            st.geometry_flush_scheduled = true;
+            true
+        }
+    };
+    if need_spawn {
+        let ctrl_c = ctrl.clone();
+        ctrl.rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(360)).await;
+                let maybe_save = {
+                    let mut st = ctrl_c.lock_state();
+                    match st.geometry_dirty_at {
+                        Some(t) if t.elapsed() >= Duration::from_millis(350) => {
+                            st.geometry_dirty_at = None;
+                            st.geometry_flush_scheduled = false;
+                            Some(st.settings.clone())
+                        }
+                        Some(_) => None,
+                        None => {
+                            st.geometry_flush_scheduled = false;
+                            return;
+                        }
+                    }
+                };
+                if let Some(s) = maybe_save {
+                    let _ = storage::save_settings(&s);
+                    return;
+                }
+            }
+        });
+    }
+}
+
+fn flush_window_geometry_now(ctrl: &AppController, window: &Window) {
+    let snapshot = {
+        let mut st = ctrl.lock_state();
+        capture_window_geometry_in_state(&mut st, window);
+        st.geometry_dirty_at = None;
+        st.settings.clone()
+    };
+    let _ = storage::save_settings(&snapshot);
 }
 
 fn register_media(media: &MediaMap, key: String, path: PathBuf) -> String {
@@ -558,6 +640,14 @@ async fn execute_audit_pipeline(
     let session_id = format!("aud_{}", Local::now().format("%Y%m%d_%H%M%S_%3f"));
     let cache_dir = storage::session_cache_dir(&session_id);
 
+    let initial_audit_mode = if target.is_screenshot_only {
+        "screenshots_only"
+    } else if !target.is_standalone_file && (target.has_qa || target.has_glossary) {
+        "project_full"
+    } else {
+        "standalone_rom_deep"
+    };
+
     let mut session = AuditSession {
         session_id: session_id.clone(),
         dropped_input: target.dropped_input.clone(),
@@ -621,6 +711,10 @@ async fn execute_audit_pipeline(
         summary_gates_pass: 0,
         summary_gates_fail: 0,
         summary_gates_na: 0,
+        coverage: AuditCoverageSummary {
+            audit_mode: initial_audit_mode.to_string(),
+            ..Default::default()
+        },
     };
     let probe_path = target.build_path.clone().unwrap_or_else(|| target.game_dir.clone());
     session.dossier = deconstructor::probe_fast_game_dossier(&probe_path).dossier;
@@ -659,6 +753,13 @@ async fn execute_audit_pipeline(
             for l in cap_logs {
                 session.logs.push(qa_runner::make_log("info", l));
             }
+            let live_count = caps.len();
+            session.coverage.live_screens_captured = live_count;
+            if live_count > 0 {
+                session.coverage.stages_completed.push("live_boot".to_string());
+            } else {
+                session.coverage.stages_skipped.push("live_boot".to_string());
+            }
             for (idx, cp) in caps.into_iter().enumerate() {
                 discovered.push(target_resolver::DiscoveredImage {
                     id: format!("live_{:03}", idx + 1),
@@ -668,6 +769,14 @@ async fn execute_audit_pipeline(
                     orig_ref: None,
                 });
             }
+        }
+    } else {
+        let cap_cnt = discovered.iter().filter(|d| d.source_kind == "capture").count();
+        if cap_cnt > 0 {
+            session.coverage.live_screens_captured = cap_cnt;
+            session.coverage.stages_completed.push("live_boot".to_string());
+        } else {
+            session.coverage.stages_skipped.push("live_boot".to_string());
         }
     }
 
@@ -737,6 +846,7 @@ async fn execute_audit_pipeline(
                 session.gates = outcome.gates;
                 session.dimensions = outcome.dimensions;
                 session.issues.extend(outcome.issues);
+                session.coverage.stages_completed.push("dual_quality_gate".to_string());
             }
             Err(e) if e == "CANCELLED" => {
                 session.logs.push(qa_runner::make_log("warn", "Проверка отменена пользователем."));
@@ -762,6 +872,178 @@ async fn execute_audit_pipeline(
         session.logs.extend(lqa_logs);
         session.issues.extend(lqa_issues);
     }
+
+    // 2b. Full-Game Deep Audit via Deconstructor + Extracted Texts LQA + Binary/TBL/Media Checks
+    if !target.is_screenshot_only && !cancel.load(Ordering::Relaxed) {
+        session.progress_pct = 40;
+        session.progress_stage = "Полная деконструкция ROM/архива и аудит всех текстов и текстур...".to_string();
+        on_progress(&session, None);
+
+        let decon_source = target.build_path.clone().unwrap_or_else(|| target.game_dir.clone());
+        let decon_cache = cache_dir.join("deconstruct");
+        let py_exe = settings.python_exe.clone();
+        let decon = tokio::task::spawn_blocking(move || {
+            deconstructor::deconstruct_game(&decon_source, &decon_cache, None, None, &py_exe)
+        })
+        .await;
+
+        if let Ok(decon) = decon {
+            session.coverage.texts_extracted = decon.texts.len();
+            session.coverage.textures_audited = decon.textures.len();
+            session.coverage.stages_completed.push("deconstruct".to_string());
+            if session.dossier.is_none() {
+                session.dossier = Some(decon.dossier.clone());
+            } else if let Some(ref mut d) = session.dossier {
+                if d.texts_total == 0 {
+                    d.texts_total = decon.texts.len();
+                }
+                if d.textures_count == 0 {
+                    d.textures_count = decon.textures.len();
+                }
+            }
+
+            if !decon.texts.is_empty() && !cancel.load(Ordering::Relaxed) {
+                let mut lqa_logs = Vec::new();
+                let (txt_issues, audited_cnt) = qa_runner::run_extracted_texts_lqa(
+                    &settings.python_exe,
+                    &settings.tools_dir,
+                    &target.game_title,
+                    &target.platform,
+                    &decon.texts,
+                    Arc::clone(&cancel),
+                    |lvl, line| lqa_logs.push(qa_runner::make_log(lvl, line)),
+                )
+                .await;
+                session.logs.extend(lqa_logs);
+                session.issues.extend(txt_issues);
+                session.coverage.texts_audited = audited_cnt;
+                session.coverage.lqa_checks_run = audited_cnt;
+                session.coverage.stages_completed.push("lqa_texts".to_string());
+            } else {
+                session.coverage.stages_skipped.push("lqa_texts".to_string());
+            }
+
+            let mut bin_checks = 0usize;
+            if let Some(ref re) = decon.re_report {
+                bin_checks += 1;
+                if !re.checksum_status.is_empty() {
+                    bin_checks += 1;
+                    let cs_low = re.checksum_status.to_ascii_lowercase();
+                    if cs_low.contains("bad")
+                        || cs_low.contains("invalid")
+                        || cs_low.contains("mismatch")
+                        || cs_low.contains("неверн")
+                        || cs_low.contains("ошибк")
+                    {
+                        session.issues.push(AuditIssue {
+                            id: format!("bin_cs_{}", session.issues.len() + 1),
+                            pin_number: 0,
+                            code: "ROM-CHECKSUM-MISMATCH".to_string(),
+                            origin: IssueOrigin::Rule,
+                            severity: IssueSeverity::Error,
+                            confidence: 98,
+                            gate: "G-BINARY".to_string(),
+                            rule: Some("#2510".to_string()),
+                            category: "Бинарная целостность ROM".to_string(),
+                            where_loc: re.format_name.clone(),
+                            message: sanitize_no_emdash(&format!(
+                                "Неверная аппаратная контрольная сумма ROM: {}",
+                                re.checksum_status
+                            )),
+                            recommendation: "Пересчитайте контрольную сумму ROM после патча (#2510).".to_string(),
+                            screenshot_id: None,
+                            evidence_path: None,
+                            bbox: None,
+                            selected: true,
+                        });
+                    }
+                }
+                if let Some(ref tbl) = re.tbl_audit {
+                    bin_checks += 1;
+                    if !tbl.missing_cyrillic.is_empty() {
+                        session.issues.push(AuditIssue {
+                            id: format!("tbl_cyr_{}", session.issues.len() + 1),
+                            pin_number: 0,
+                            code: "TBL-MISSING-CYRILLIC".to_string(),
+                            origin: IssueOrigin::Rule,
+                            severity: IssueSeverity::Warning,
+                            confidence: 92,
+                            gate: "G-FONT".to_string(),
+                            rule: Some("#2530".to_string()),
+                            category: "Таблица символов (.tbl) и шрифт".to_string(),
+                            where_loc: tbl.loaded_path.clone().unwrap_or_else(|| "tbl".to_string()),
+                            message: sanitize_no_emdash(&format!(
+                                "В таблице кодировки отсутствуют символы кириллицы: {}",
+                                tbl.missing_cyrillic.iter().take(12).cloned().collect::<Vec<_>>().join(", ")
+                            )),
+                            recommendation: "Дополните .tbl/атлас шрифта до полного алфавита А-Я+Ё (#2530).".to_string(),
+                            screenshot_id: None,
+                            evidence_path: None,
+                            bbox: None,
+                            selected: true,
+                        });
+                    }
+                    if !tbl.latin_homoglyphs.is_empty() {
+                        session.issues.push(AuditIssue {
+                            id: format!("tbl_hom_{}", session.issues.len() + 1),
+                            pin_number: 0,
+                            code: "TBL-LATIN-HOMOGLYPHS".to_string(),
+                            origin: IssueOrigin::Rule,
+                            severity: IssueSeverity::Warning,
+                            confidence: 90,
+                            gate: "G-TEXT".to_string(),
+                            rule: Some("#2540".to_string()),
+                            category: "Гомоглифы в таблице кодировки".to_string(),
+                            where_loc: tbl.loaded_path.clone().unwrap_or_else(|| "tbl".to_string()),
+                            message: sanitize_no_emdash(&format!(
+                                "Обнаружены латинские гомоглифы в кириллице: {}",
+                                tbl.latin_homoglyphs.iter().take(12).cloned().collect::<Vec<_>>().join(", ")
+                            )),
+                            recommendation: "Замените латинские гомоглифы на раздельные кириллические глифы (#2540).".to_string(),
+                            screenshot_id: None,
+                            evidence_path: None,
+                            bbox: None,
+                            selected: true,
+                        });
+                    }
+                }
+            }
+
+            // Surface any media/subtitle warnings discovered during deconstruction
+            for m in &decon.media {
+                for cue in &m.cues {
+                    for w in &cue.warnings {
+                        session.issues.push(AuditIssue {
+                            id: format!("av_cue_{}", session.issues.len() + 1),
+                            pin_number: 0,
+                            code: "AV-SUBTITLE-WARNING".to_string(),
+                            origin: IssueOrigin::Rule,
+                            severity: IssueSeverity::Warning,
+                            confidence: 90,
+                            gate: "G-AV".to_string(),
+                            rule: Some("#3019".to_string()),
+                            category: "Субтитры и озвучка".to_string(),
+                            where_loc: format!("{} #{}", m.name, cue.index),
+                            message: sanitize_no_emdash(w),
+                            recommendation: "Проверьте скорость чтения CPS, тайминги и форматирование субтитров.".to_string(),
+                            screenshot_id: None,
+                            evidence_path: None,
+                            bbox: None,
+                            selected: true,
+                        });
+                    }
+                }
+            }
+
+            bin_checks += decon.region_protections.len() + decon.original_bugs.len();
+            session.coverage.binary_checks_run += bin_checks;
+            session.coverage.stages_completed.push("re_binary_audit".to_string());
+        } else {
+            session.coverage.stages_skipped.push("deconstruct".to_string());
+        }
+    } else {
+        session.coverage.stages_skipped.push("deconstruct".to_string());
+    }
     sync_progressive_faulty_shots(&mut session, &cache_dir, media.as_ref(), &mut rendered_counts);
     on_progress(&session, None);
 
@@ -779,10 +1061,24 @@ async fn execute_audit_pipeline(
             |lvl, line| vis_logs.push(qa_runner::make_log(lvl, line)),
         )
         .await;
+        let parsed_with_text = vis_logs
+            .iter()
+            .find_map(|l| {
+                let marker = "(с текстом: ";
+                let idx = l.text.find(marker)?;
+                let rest = &l.text[idx + marker.len()..];
+                let num_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                num_str.parse::<usize>().ok()
+            })
+            .unwrap_or(0);
+        session.coverage.ocr_frames_with_text = parsed_with_text;
+        session.coverage.stages_completed.push("ocr_visual".to_string());
         session.logs.extend(vis_logs);
         session.issues.extend(py_vis);
         sync_progressive_faulty_shots(&mut session, &cache_dir, media.as_ref(), &mut rendered_counts);
         on_progress(&session, None);
+    } else {
+        session.coverage.stages_skipped.push("ocr_visual".to_string());
     }
 
     // 4. Native Rust "Beyond Rules" Engine (CV + Text + Binary + Region Locks + 1G Bugs)
@@ -869,8 +1165,12 @@ async fn execute_audit_pipeline(
 
         session.logs.push(qa_runner::make_log("info", format!("Анализ за пределами правил завершен: {} находок", beyond_issues.len())));
         session.issues.extend(beyond_issues);
+        session.coverage.binary_checks_run += 1;
+        session.coverage.stages_completed.push("beyond_rules".to_string());
         sync_progressive_faulty_shots(&mut session, &cache_dir, media.as_ref(), &mut rendered_counts);
         on_progress(&session, None);
+    } else {
+        session.coverage.stages_skipped.push("beyond_rules".to_string());
     }
 
     session.issues.sort_by(|a, b| {
@@ -882,10 +1182,12 @@ async fn execute_audit_pipeline(
         issue.pin_number = idx + 1;
     }
 
-    if session.overall_score == 0.0 && (target.is_standalone_file || target.is_screenshot_only || (!target.has_qa && !target.has_glossary)) {
-        let errs = session.issues.iter().filter(|i| matches!(i.severity, IssueSeverity::Critical | IssueSeverity::Error)).count() as f64;
-        let warns = session.issues.iter().filter(|i| matches!(i.severity, IssueSeverity::Warning | IssueSeverity::Suspected)).count() as f64;
-        session.overall_score = (100.0 - errs * 8.0 - warns * 2.5).clamp(0.0, 100.0);
+    let needs_standalone_eval = target.is_standalone_file
+        || target.is_screenshot_only
+        || (!target.has_qa && !target.has_glossary)
+        || session.gates.iter().all(|g| g.status == "PENDING");
+    if needs_standalone_eval {
+        qa_runner::evaluate_standalone_gates_and_50d(&mut session);
     }
 
     // 5. Render annotated screenshots & contact sheet
@@ -3079,7 +3381,11 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
                             if safe_open {
                                 let _ = open::that(&clean);
                             } else {
-                                let _ = std::process::Command::new("explorer.exe")
+                                let explorer_exe = std::env::var_os("SystemRoot")
+                                    .map(|sr| PathBuf::from(sr).join("explorer.exe"))
+                                    .filter(|p| p.is_file())
+                                    .unwrap_or_else(|| PathBuf::from(r"C:\Windows\explorer.exe"));
+                                let _ = std::process::Command::new(explorer_exe)
                                     .arg(format!("/select,{clean}"))
                                     .spawn();
                             }
@@ -3099,6 +3405,32 @@ fn handle_ipc(ctrl: &AppController, window: &Window, msg: IpcMessage) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--cli-libretro-sweep") {
+        if args.len() < pos + 4 {
+            eprintln!("Usage: --cli-libretro-sweep <rom> <core> <out_dir>");
+            std::process::exit(2);
+        }
+        let rom = &args[pos + 1];
+        let core = &args[pos + 2];
+        let out_dir = &args[pos + 3];
+        match libretro_host::run_headless_playthrough_sweep(
+            Path::new(rom),
+            Path::new(core),
+            Path::new(out_dir),
+            12,
+        ) {
+            Ok(paths) => {
+                for p in paths {
+                    println!("{}", p.display());
+                }
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("LIBRETRO_SWEEP_ERR: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     if args.iter().any(|a| a == "--self-test") {
         std::process::exit(run_cli_self_test());
     }
@@ -3125,9 +3457,9 @@ fn main() {
     }
 
     let launch_paths = collect_cli_launch_paths(&args);
-    if activate_existing_instance(&launch_paths) {
+    let Some(_single_instance_guard) = activate_existing_instance(&launch_paths) else {
         return;
-    }
+    };
 
     init_dpi_awareness_safe();
     unsafe {
@@ -3184,6 +3516,8 @@ fn main() {
         batch_dossiers: Vec::new(),
         update_info: None,
         verified_update_path: None,
+        geometry_dirty_at: None,
+        geometry_flush_scheduled: false,
     }));
 
     let ctrl = AppController { state: Arc::clone(&state), media: Arc::clone(&media), rt: Arc::clone(&rt), proxy: proxy.clone() };
@@ -3333,6 +3667,10 @@ fn main() {
         }
     });
 
+    let pending_dropped_files: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+    let drop_flush_scheduled = Arc::new(AtomicBool::new(false));
+    let rt_for_drops = Arc::clone(&rt);
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -3364,9 +3702,25 @@ fn main() {
             }
             Event::WindowEvent { event: WindowEvent::DroppedFile(path), .. } => {
                 let _ = webview.evaluate_script("window.__stormDragOverlay && window.__stormDragOverlay(false);");
-                let clean = dnd::normalize_dropped_paths(vec![path]);
-                if !clean.is_empty() {
-                    let _ = proxy.send_event(UserEvent::DroppedPaths(clean));
+                if let Ok(mut buf) = pending_dropped_files.lock() {
+                    buf.push(path);
+                }
+                if !drop_flush_scheduled.swap(true, Ordering::SeqCst) {
+                    let buf_c = Arc::clone(&pending_dropped_files);
+                    let flag_c = Arc::clone(&drop_flush_scheduled);
+                    let proxy_c = proxy.clone();
+                    rt_for_drops.spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        flag_c.store(false, Ordering::SeqCst);
+                        let drained = buf_c
+                            .lock()
+                            .map(|mut g| std::mem::take(&mut *g))
+                            .unwrap_or_default();
+                        let clean = dnd::normalize_dropped_paths(drained);
+                        if !clean.is_empty() {
+                            let _ = proxy_c.send_event(UserEvent::DroppedPaths(clean));
+                        }
+                    });
                 }
             }
             Event::UserEvent(ev) => match ev {
@@ -3384,7 +3738,7 @@ fn main() {
                     let _ = webview.evaluate_script("window.__stormOpenAbout && window.__stormOpenAbout();");
                 }
                 UserEvent::ExitApp => {
-                    persist_window_geometry(&ctrl, &window);
+                    flush_window_geometry_now(&ctrl, &window);
                     if let Some(ref flag) = ctrl.lock_state().cancel_flag { flag.store(true, Ordering::Relaxed); }
                     tray_handle.shutdown();
                     *control_flow = ControlFlow::Exit;

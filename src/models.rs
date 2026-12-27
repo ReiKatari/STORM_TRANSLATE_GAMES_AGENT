@@ -134,6 +134,9 @@ pub fn detect_default_tools_dir() -> String {
 pub fn detect_default_python_exe() -> String {
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
+            if !dir.is_absolute() {
+                continue;
+            }
             let lower = dir.to_string_lossy().to_ascii_lowercase();
             if lower.contains("windowsapps") {
                 continue;
@@ -154,6 +157,20 @@ pub fn detect_default_python_exe() -> String {
             if cand.is_file() {
                 return cand.to_string_lossy().to_string();
             }
+        }
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        for ver in ["Python313", "Python312", "Python311", "Python310"] {
+            let cand = std::path::PathBuf::from(&pf).join(ver).join("python.exe");
+            if cand.is_file() {
+                return cand.to_string_lossy().to_string();
+            }
+        }
+    }
+    for ver in ["Python313", "Python312", "Python311", "Python310"] {
+        let cand = std::path::PathBuf::from(format!(r"C:\{ver}\python.exe"));
+        if cand.is_file() {
+            return cand.to_string_lossy().to_string();
         }
     }
     "python".to_string()
@@ -513,7 +530,22 @@ pub struct LogLine {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuditCoverageSummary {
+    pub audit_mode: String,
+    pub texts_extracted: usize,
+    pub texts_audited: usize,
+    pub textures_audited: usize,
+    pub binary_checks_run: usize,
+    pub live_screens_captured: usize,
+    pub ocr_frames_with_text: usize,
+    pub lqa_checks_run: usize,
+    pub stages_completed: Vec<String>,
+    pub stages_skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuditSession {
     pub session_id: String,
     pub dropped_input: Vec<String>,
@@ -554,6 +586,8 @@ pub struct AuditSession {
     pub summary_gates_pass: usize,
     pub summary_gates_fail: usize,
     pub summary_gates_na: usize,
+    #[serde(default)]
+    pub coverage: AuditCoverageSummary,
 }
 
 impl AuditSession {

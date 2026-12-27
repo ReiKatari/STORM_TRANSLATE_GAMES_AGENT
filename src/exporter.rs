@@ -804,6 +804,7 @@ mod tests {
             summary_gates_pass: 0,
             summary_gates_fail: 0,
             summary_gates_na: 0,
+            coverage: Default::default(),
         };
 
         let iss = selected_issues(&session);

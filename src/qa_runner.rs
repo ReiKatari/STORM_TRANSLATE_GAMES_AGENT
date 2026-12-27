@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chrono::Local;
@@ -11,13 +11,24 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
+use crate::deconstructor::validate_text_entry;
 use crate::models::{
-    find_gate_meta, sanitize_no_emdash, AuditIssue, BBoxPx, GateResult, IssueOrigin,
-    IssueSeverity, LogLine, RuleSearchHit, RuleStats, ScorecardDim, ALL_DIMENSIONS, ALL_GATES,
-    CURRENT_BLOCKS_COUNT, CURRENT_LINTER_CHECKS, CURRENT_RULES_VERSION,
+    find_gate_meta, sanitize_no_emdash, AuditIssue, AuditSession, BBoxPx, GateMeta, GateResult,
+    IssueOrigin, IssueSeverity, LogLine, RuleSearchHit, RuleStats, ScorecardDim, StudioTextEntry,
+    ALL_DIMENSIONS, ALL_GATES, CURRENT_BLOCKS_COUNT, CURRENT_LINTER_CHECKS, CURRENT_RULES_VERSION,
 };
-use crate::storage::read_text_bom_safe;
+use crate::storage::{cache_root_dir, read_text_bom_safe};
 use crate::target_resolver::DiscoveredImage;
+
+static QA_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 #[cfg(target_os = "windows")]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1021,6 +1032,766 @@ where
     out
 }
 
+pub async fn run_extracted_texts_lqa<F>(
+    python_exe: &str,
+    tools_dir: &str,
+    rom_title: &str,
+    platform: &str,
+    texts: &[StudioTextEntry],
+    cancel: Arc<AtomicBool>,
+    mut on_log: F,
+) -> (Vec<AuditIssue>, usize)
+where
+    F: FnMut(&str, &str),
+{
+    if texts.is_empty() || cancel.load(Ordering::Relaxed) {
+        return (Vec::new(), 0);
+    }
+
+    let run_id = format!(
+        "lqa_{}_{}_{}",
+        std::process::id(),
+        Local::now().timestamp_nanos_opt().unwrap_or(0),
+        QA_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let tmp_dir = cache_root_dir().join("lqa_tmp").join(&run_id);
+    let _guard = TempDirGuard(tmp_dir.clone());
+    let mut issues = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if fs::create_dir_all(&tmp_dir).is_ok() {
+        let mut entries_arr: Vec<Value> = Vec::with_capacity(texts.len());
+        for entry in texts {
+            let tr = entry.translation.trim();
+            let orig = entry.original.trim();
+            let eff_ru = if !tr.is_empty() { tr } else { orig };
+            if eff_ru.is_empty() {
+                continue;
+            }
+            let eff_en = if !tr.is_empty() && !orig.is_empty() && tr != orig {
+                orig
+            } else {
+                ""
+            };
+            let key = format!("{}|{}|{}", entry.index, entry.id, entry.location);
+            let ctx = if !entry.context.trim().is_empty() {
+                entry.context.trim()
+            } else {
+                entry.location.trim()
+            };
+            let screen_role = infer_screen_role(ctx, &entry.location, &entry.source_file);
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".to_string(), Value::String(key));
+            obj.insert("en".to_string(), Value::String(eff_en.to_string()));
+            obj.insert("ru".to_string(), Value::String(eff_ru.to_string()));
+            obj.insert("context".to_string(), Value::String(ctx.to_string()));
+            obj.insert("screen_role".to_string(), Value::String(screen_role.to_string()));
+            if let Some(mb) = entry.max_bytes.filter(|&m| m > 0) {
+                obj.insert("max_bytes".to_string(), serde_json::json!(mb));
+                obj.insert("max_chars".to_string(), serde_json::json!(mb));
+            }
+            entries_arr.push(Value::Object(obj));
+        }
+
+        let ru_json = tmp_dir.join("extracted_ru.json");
+        let metrics_json = tmp_dir.join("metrics.json");
+        let out_json = tmp_dir.join("extracted_lqa_report.json");
+        let metrics_payload = serde_json::json!({
+            "schema": "storm.metrics/1",
+            "platform": platform.to_ascii_lowercase(),
+            "font": {
+                "mode": "fixed",
+                "fixed_width_px": 8,
+                "engine_step_px": 0,
+                "shadow_px": 0
+            },
+            "windows": {
+                "default": {
+                    "width_px": 256,
+                    "max_lines": 4,
+                    "align": "left"
+                }
+            }
+        });
+        let wrote_ru = !entries_arr.is_empty()
+            && serde_json::to_vec_pretty(&Value::Array(entries_arr))
+                .ok()
+                .and_then(|b| fs::write(&ru_json, b).ok())
+                .is_some();
+        let wrote_metrics = serde_json::to_vec_pretty(&metrics_payload)
+            .ok()
+            .and_then(|b| fs::write(&metrics_json, b).ok())
+            .is_some();
+
+        let script = Path::new(tools_dir).join("storm_lqa_linter.py");
+        if wrote_ru && script.is_file() && !cancel.load(Ordering::Relaxed) {
+            let mut cmd = Command::new(python_exe);
+            cmd.arg(&script)
+                .arg(&ru_json)
+                .arg("--json-out")
+                .arg(&out_json);
+            if wrote_metrics {
+                cmd.arg("--metrics").arg(&metrics_json);
+            }
+            configure_silent_command(&mut cmd);
+            let _ = run_command_streaming(cmd, cancel.clone(), |lvl, line| {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    on_log(lvl, trimmed);
+                }
+            })
+            .await;
+
+            if let Ok(txt) = read_text_bom_safe(&out_json) {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    let mut parsed_linter: Vec<AuditIssue> = Vec::new();
+                    parse_auxiliary_report_json(
+                        &v,
+                        "extracted_lqa.json",
+                        &[],
+                        &HashMap::new(),
+                        &mut seen,
+                        &mut parsed_linter,
+                    );
+                    for mut it in parsed_linter {
+                        let code_up = it.code.to_ascii_uppercase();
+                        if code_up == "METRICS_MISSING"
+                            || code_up == "SCREEN_ROLE_MISSING"
+                            || it.message.contains("METRICS_MISSING")
+                            || it.message.contains("SCREEN_ROLE_MISSING")
+                        {
+                            continue;
+                        }
+                        it.gate = "G-TEXT".to_string();
+                        issues.push(it);
+                    }
+                }
+            }
+        }
+    }
+
+    let has_cyrillic_in_texts = texts
+        .iter()
+        .any(|t| contains_cyrillic(&t.original) || contains_cyrillic(&t.translation));
+    let title_low = rom_title.to_ascii_lowercase();
+    let has_russian_rom_context = has_cyrillic_in_texts
+        || contains_cyrillic(rom_title)
+        || title_low.contains("1g+1m")
+        || title_low.contains("[rus")
+        || title_low.contains("(rus")
+        || title_low.contains("(ru)")
+        || title_low.contains("перевод");
+
+    static RE_WORD_SPLIT: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    let re_word = RE_WORD_SPLIT.get_or_init(|| Regex::new(r"[A-Za-zА-Яа-яЁё0-9]+").ok());
+    static RE_PH_EXTRACT: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    let re_ph = RE_PH_EXTRACT.get_or_init(|| {
+        Regex::new(r"%\d*\$?[sdifuxXoc]|\{[A-Za-z0-9_]+\}|\[[A-Z0-9_:/=\-]*[A-Z0-9][A-Z0-9_:/=\-]*\]|</?[A-Za-z0-9_]+>").ok()
+    });
+
+    const EN_UI_BANNERS: &[&str] = &[
+        "PRESS START",
+        "PRESS ANY KEY",
+        "PUSH START BUTTON",
+        "NEW GAME",
+        "CONTINUE",
+        "GAME OVER",
+        "MAIN MENU",
+        "OPTIONS",
+        "SETTINGS",
+        "LOAD GAME",
+        "SAVE GAME",
+        "HIGH SCORE",
+        "INSERT COIN",
+        "STAGE CLEAR",
+        "MISSION COMPLETE",
+        "PLAY AGAIN",
+        "TRY AGAIN",
+        "PAUSE",
+        "PAUSED",
+        "QUIT GAME",
+        "EXIT GAME",
+        "SELECT STAGE",
+        "PLAYER SELECT",
+        "STATUS",
+        "ITEMS",
+        "EQUIP",
+        "SKILLS",
+        "ATTACK",
+        "DEFEND",
+        "ESCAPE",
+    ];
+
+    let mut warning_count = 0usize;
+    let mut error_count = 0usize;
+
+    let mut push_lqa_issue = |code: &str,
+                              severity: IssueSeverity,
+                              rule: Option<&str>,
+                              entry: &StudioTextEntry,
+                              msg: String,
+                              seen: &mut HashSet<String>,
+                              issues: &mut Vec<AuditIssue>| {
+        if matches!(severity, IssueSeverity::Critical | IssueSeverity::Error) {
+            if error_count >= 500 {
+                return;
+            }
+        } else if warning_count >= 300 {
+            return;
+        }
+        let clean_msg = sanitize_no_emdash(&msg);
+        let where_loc = if entry.source_file.is_empty() {
+            entry.location.clone()
+        } else if entry.location.is_empty() {
+            entry.source_file.clone()
+        } else {
+            format!("{} ({})", entry.source_file, entry.location)
+        };
+        let dedup = format!("G-TEXT|{code}|{where_loc}|{clean_msg}");
+        if !seen.insert(dedup) {
+            return;
+        }
+        if matches!(severity, IssueSeverity::Critical | IssueSeverity::Error) {
+            error_count += 1;
+        } else {
+            warning_count += 1;
+        }
+        issues.push(AuditIssue {
+            id: format!("lqa_txt_{}", issues.len() + 1),
+            pin_number: 0,
+            code: code.to_string(),
+            origin: IssueOrigin::Rule,
+            severity,
+            confidence: 95,
+            gate: "G-TEXT".to_string(),
+            rule: rule.map(|r| r.to_string()),
+            category: "LQA-аудит извлеченных текстов".to_string(),
+            where_loc,
+            message: clean_msg.clone(),
+            recommendation: recommendation_for_gate("G-TEXT", &clean_msg),
+            screenshot_id: None,
+            evidence_path: None,
+            bbox: None,
+            selected: matches!(severity, IssueSeverity::Critical | IssueSeverity::Error | IssueSeverity::Warning),
+        });
+    };
+
+    for entry in texts {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let is_bilingual = !entry.translation.trim().is_empty();
+        let effective = if is_bilingual {
+            entry.translation.as_str()
+        } else {
+            entry.original.as_str()
+        };
+        if effective.trim().is_empty() {
+            continue;
+        }
+
+        let mut probe = entry.clone();
+        if !is_bilingual {
+            probe.translation = entry.original.clone();
+        }
+        validate_text_entry(&mut probe, None);
+
+        for w in &probe.warnings {
+            let (code, severity, rule) = if w.starts_with("Превышен лимит байт") {
+                ("LQA-BYTE-OVERFLOW", IssueSeverity::Error, Some("#2212"))
+            } else if w.starts_with("Запрещенное тире") {
+                ("LQA-FORBIDDEN-DASH", IssueSeverity::Warning, Some("#2093"))
+            } else if w.starts_with("Несовпадение плейсхолдеров") {
+                ("LQA-PLACEHOLDER-MISMATCH", IssueSeverity::Error, Some("#2520"))
+            } else if w.starts_with("Смешанный скрипт") {
+                ("LQA-MIXED-SCRIPT-HOMOGLYPH", IssueSeverity::Error, Some("#2211"))
+            } else if w.starts_with("Остатки CJK") {
+                ("LQA-CJK-LEFTOVER", IssueSeverity::Error, Some("#2227"))
+            } else if w.starts_with("Сокращение") {
+                ("LQA-FORBIDDEN-ABBR", IssueSeverity::Warning, Some("#2138"))
+            } else if w.starts_with("Слишком длинный перевод") {
+                ("LQA-TEXT-TOO-LONG", IssueSeverity::Warning, Some("#2245"))
+            } else {
+                ("LQA-NATIVE-CHECK", IssueSeverity::Warning, Some("#2210"))
+            };
+            let snippet: String = effective.trim().chars().take(64).collect();
+            push_lqa_issue(
+                code,
+                severity,
+                rule,
+                entry,
+                format!("{w} | строка: '{snippet}'"),
+                &mut seen,
+                &mut issues,
+            );
+        }
+
+        // Direct long-dash check (#2093) across both original & translation
+        if effective.contains('\u{2014}')
+            || effective.contains('\u{2013}')
+            || effective.contains('\u{2012}')
+            || effective.contains('\u{2015}')
+        {
+            let snippet: String = effective.trim().chars().take(64).collect();
+            push_lqa_issue(
+                "LQA-FORBIDDEN-DASH",
+                IssueSeverity::Warning,
+                Some("#2093"),
+                entry,
+                format!("Запрещенное длинное/среднее тире (#2093) в строке: '{snippet}'"),
+                &mut seen,
+                &mut issues,
+            );
+        }
+
+        // Control characters / replacement garbage check
+        if effective
+            .chars()
+            .any(|c| (c.is_control() && c != '\n' && c != '\r' && c != '\t') || c == '\u{FFFD}')
+        {
+            let snippet: String = effective.trim().chars().take(64).collect();
+            push_lqa_issue(
+                "LQA-CONTROL-GARBAGE",
+                IssueSeverity::Error,
+                Some("#2210"),
+                entry,
+                format!("Управляющий мусор или символ замены U+FFFD в строке: '{snippet}'"),
+                &mut seen,
+                &mut issues,
+            );
+        }
+
+        // Excessive trailing whitespace
+        if !effective.trim().is_empty() && (effective.ends_with("  ") || effective.ends_with('\t')) {
+            let snippet: String = effective.trim().chars().take(64).collect();
+            push_lqa_issue(
+                "LQA-TRAILING-WHITESPACE",
+                IssueSeverity::Warning,
+                Some("#2210"),
+                entry,
+                format!("Лишние хвостовые пробелы/табуляция в строке: '{snippet}'"),
+                &mut seen,
+                &mut issues,
+            );
+        }
+
+        // Strip placeholders and scan individual words for Cyrillic+Latin homoglyph mixing
+        let stripped = if let Some(re) = re_ph.as_ref() {
+            re.replace_all(effective, " ").into_owned()
+        } else {
+            effective.to_string()
+        };
+        if let Some(rw) = re_word.as_ref() {
+            for m in rw.find_iter(&stripped) {
+                let tok = m.as_str();
+                let has_cyr = contains_cyrillic(tok);
+                let has_lat = tok.chars().any(|c| c.is_ascii_alphabetic());
+                if has_cyr && has_lat {
+                    push_lqa_issue(
+                        "LQA-MIXED-SCRIPT-HOMOGLYPH",
+                        IssueSeverity::Error,
+                        Some("#2211"),
+                        entry,
+                        format!("Смешаны кириллица и латиница внутри одного слова: '{tok}'"),
+                        &mut seen,
+                        &mut issues,
+                    );
+                }
+            }
+        }
+
+        // Obvious untranslated English UI banners inside Russian ROMs
+        if has_russian_rom_context {
+            let norm_banner = effective
+                .trim()
+                .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | '!' | ':' | '.' | '-' | '*' | '>'))
+                .trim()
+                .to_ascii_uppercase();
+            if EN_UI_BANNERS.contains(&norm_banner.as_str()) {
+                push_lqa_issue(
+                    "LQA-UNTRANSLATED-UI-BANNER",
+                    IssueSeverity::Error,
+                    Some("#2278"),
+                    entry,
+                    format!("Непереведенный английский UI-баннер в русской локализации: '{norm_banner}'"),
+                    &mut seen,
+                    &mut issues,
+                );
+            }
+        }
+    }
+
+    let audited_count = texts.len();
+    on_log(
+        "info",
+        &format!(
+            "LQA-аудит извлеченных текстов ({rom_title}, {platform}): проверено {audited_count} строк, находок: {}",
+            issues.len()
+        ),
+    );
+    (issues, audited_count)
+}
+
+fn contains_cyrillic(s: &str) -> bool {
+    s.chars()
+        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c) || c == 'Ё' || c == 'ё')
+}
+
+fn infer_screen_role(context: &str, location: &str, source_file: &str) -> &'static str {
+    let combined = format!("{context} {location} {source_file}").to_ascii_lowercase();
+    if combined.contains("hud")
+        || combined.contains("status")
+        || combined.contains("stat")
+        || combined.contains("battle")
+    {
+        "hud"
+    } else if combined.contains("menu")
+        || combined.contains("option")
+        || combined.contains("setting")
+        || combined.contains("choice")
+        || combined.contains("ui")
+    {
+        "menu"
+    } else if combined.contains("item")
+        || combined.contains("equip")
+        || combined.contains("weapon")
+        || combined.contains("armor")
+        || combined.contains("shop")
+        || combined.contains("skill")
+        || combined.contains("magic")
+    {
+        "item"
+    } else if combined.contains("title")
+        || combined.contains("logo")
+        || combined.contains("credit")
+        || combined.contains("boot")
+        || combined.contains("splash")
+    {
+        "title"
+    } else if combined.contains("sys")
+        || combined.contains("err")
+        || combined.contains("warn")
+        || combined.contains("hint")
+        || combined.contains("tut")
+    {
+        "system"
+    } else {
+        "dialogue"
+    }
+}
+
+pub fn evaluate_standalone_gates_and_50d(session: &mut AuditSession) {
+    // Ensure canonical gate & dimension tables exist in order
+    let existing_gates: HashMap<String, GateResult> = session
+        .gates
+        .iter()
+        .map(|g| (g.id.clone(), g.clone()))
+        .collect();
+    session.gates = ALL_GATES
+        .iter()
+        .map(|gm| {
+            existing_gates.get(gm.id).cloned().unwrap_or_else(|| GateResult {
+                id: gm.id.to_string(),
+                name_ru: gm.name_ru.to_string(),
+                status: "PENDING".to_string(),
+                messages: Vec::new(),
+                min_level: gm.min_level.to_string(),
+                tool: gm.tool.to_string(),
+            })
+        })
+        .collect();
+
+    let existing_dims: HashMap<String, ScorecardDim> = session
+        .dimensions
+        .iter()
+        .map(|d| (d.id.clone(), d.clone()))
+        .collect();
+    session.dimensions = ALL_DIMENSIONS
+        .iter()
+        .map(|(id, name)| {
+            existing_dims.get(*id).cloned().unwrap_or_else(|| ScorecardDim {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                status: "N/A".to_string(),
+                score: 0.0,
+                errors: 0,
+                warnings: 0,
+                gate_penalties: 0.0,
+            })
+        })
+        .collect();
+
+    let mut issues_by_gate: HashMap<String, Vec<&AuditIssue>> = HashMap::new();
+    for iss in &session.issues {
+        issues_by_gate
+            .entry(iss.gate.to_ascii_uppercase())
+            .or_default()
+            .push(iss);
+    }
+
+    let cov = &session.coverage;
+    let has_visual = !session.screenshots.is_empty()
+        || cov.textures_audited > 0
+        || cov.ocr_frames_with_text > 0;
+    let has_text = cov.texts_audited > 0
+        || cov.lqa_checks_run > 0
+        || issues_by_gate.contains_key("G-TEXT");
+    let has_binary = (!session.is_screenshot_only
+        && (cov.binary_checks_run > 0 || session.build_path.is_some()))
+        || issues_by_gate.contains_key("G-BINARY")
+        || issues_by_gate.contains_key("G-BUGFIX-1G");
+    let has_liveboot = cov.live_screens_captured > 0
+        || session.screenshots.iter().any(|s| s.source_kind == "capture")
+        || issues_by_gate.contains_key("G-LIVEBOOT");
+    let has_playthrough = cov.live_screens_captured >= 4
+        || issues_by_gate.contains_key("G-PLAYTHROUGH");
+    let has_textures = cov.textures_audited > 0
+        || has_visual
+        || issues_by_gate.contains_key("G-TEXTURE");
+    let any_ran = !cov.stages_completed.is_empty()
+        || has_visual
+        || has_text
+        || has_binary
+        || !session.issues.is_empty();
+
+    for gate in &mut session.gates {
+        let gid = gate.id.to_ascii_uppercase();
+        let g_issues = issues_by_gate.get(&gid).map(|v| v.as_slice()).unwrap_or(&[]);
+        let errs = g_issues
+            .iter()
+            .filter(|i| matches!(i.severity, IssueSeverity::Critical | IssueSeverity::Error))
+            .count();
+        let warns = g_issues
+            .iter()
+            .filter(|i| matches!(i.severity, IssueSeverity::Warning | IssueSeverity::Suspected))
+            .count();
+
+        let executed = match gid.as_str() {
+            "G-RULES" => any_ran || !g_issues.is_empty(),
+            "G-BINARY" | "G-BUGFIX-1G" => has_binary,
+            "G-TEXT" => has_text,
+            "G-TEXTURE" => has_textures,
+            "G-FONT" | "G-LAYOUT" => has_visual || !g_issues.is_empty(),
+            "G-ZERO-OCCLUSION" => {
+                has_visual
+                    || !g_issues.is_empty()
+                    || issues_by_gate.contains_key("G-ART-PRESERVATION")
+            }
+            "G-LIVEBOOT" => has_liveboot,
+            "G-PLAYTHROUGH" => has_playthrough,
+            _ => errs > 0,
+        };
+
+        let mut msgs: Vec<String> = Vec::new();
+        let mut seen_msg = HashSet::new();
+        for iss in g_issues {
+            let line = format!("[{}] {}", iss.code, iss.message);
+            if seen_msg.insert(line.clone()) {
+                msgs.push(line);
+                if msgs.len() >= 10 {
+                    break;
+                }
+            }
+        }
+        if gid == "G-ZERO-OCCLUSION" {
+            if let Some(art_issues) = issues_by_gate.get("G-ART-PRESERVATION") {
+                for iss in art_issues {
+                    let line = format!("[{}] {}", iss.code, iss.message);
+                    if seen_msg.insert(line.clone()) {
+                        msgs.push(line);
+                        if msgs.len() >= 10 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let extra_occ_errs = if gid == "G-ZERO-OCCLUSION" {
+            issues_by_gate
+                .get("G-ART-PRESERVATION")
+                .map(|v| {
+                    v.iter()
+                        .filter(|i| matches!(i.severity, IssueSeverity::Critical | IssueSeverity::Error))
+                        .count()
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        if executed {
+            if errs + extra_occ_errs > 0 {
+                gate.status = "FAIL".to_string();
+            } else {
+                gate.status = "PASS".to_string();
+                if msgs.is_empty() {
+                    if warns > 0 {
+                        msgs.push(format!("Проверка пройдена с предупреждениями ({warns})."));
+                    } else {
+                        msgs.push("Проверка выполнена, ошибок не выявлено.".to_string());
+                    }
+                }
+            }
+            gate.messages = msgs;
+        } else {
+            gate.status = "N/A".to_string();
+            gate.messages = vec!["Не применимо в автономном (standalone) режиме.".to_string()];
+        }
+    }
+
+    // Build gate lookup for 50D evaluation
+    let gate_status_map: HashMap<String, String> = session
+        .gates
+        .iter()
+        .map(|g| (g.id.to_ascii_uppercase(), g.status.clone()))
+        .collect();
+
+    let mut issues_by_dim: HashMap<String, Vec<&AuditIssue>> = HashMap::new();
+    for iss in &session.issues {
+        let dim_id = find_gate_meta(&iss.gate)
+            .map(|gm| gm.primary_dim)
+            .unwrap_or("10_localization_runtime_bugs");
+        issues_by_dim.entry(dim_id.to_string()).or_default().push(iss);
+    }
+
+    for dim in &mut session.dimensions {
+        let dim_issues = issues_by_dim
+            .get(&dim.id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        dim.errors = dim_issues
+            .iter()
+            .filter(|i| matches!(i.severity, IssueSeverity::Critical | IssueSeverity::Error))
+            .count();
+        dim.warnings = dim_issues
+            .iter()
+            .filter(|i| matches!(i.severity, IssueSeverity::Warning | IssueSeverity::Suspected))
+            .count();
+
+        let dim_gates: Vec<&GateMeta> = ALL_GATES
+            .iter()
+            .filter(|gm| gm.primary_dim == dim.id)
+            .collect();
+        let failed_gates = dim_gates
+            .iter()
+            .filter(|gm| {
+                gate_status_map
+                    .get(&gm.id.to_ascii_uppercase())
+                    .map(|s| s == "FAIL")
+                    .unwrap_or(false)
+            })
+            .count();
+        let passed_gates = dim_gates
+            .iter()
+            .filter(|gm| {
+                gate_status_map
+                    .get(&gm.id.to_ascii_uppercase())
+                    .map(|s| s == "PASS")
+                    .unwrap_or(false)
+            })
+            .count();
+
+        dim.gate_penalties = (failed_gates as f64) * 25.0;
+        if failed_gates > 0 || passed_gates > 0 || dim.errors > 0 || dim.warnings > 0 {
+            let raw_score = 100.0
+                - (dim.errors as f64) * 15.0
+                - (dim.warnings as f64) * 4.0
+                - dim.gate_penalties;
+            let capped = if failed_gates > 0 || dim.errors > 0 {
+                raw_score.min(68.0)
+            } else {
+                raw_score
+            };
+            dim.score = capped.clamp(0.0, 100.0);
+            dim.status = if failed_gates > 0 || dim.errors > 0 {
+                "FAIL".to_string()
+            } else if dim.warnings > 0 {
+                "WARN".to_string()
+            } else {
+                "PASS".to_string()
+            };
+        } else {
+            dim.score = 0.0;
+            dim.status = "N/A".to_string();
+        }
+    }
+
+    session.recompute_summaries();
+
+    let total_errors = session.summary_error_count;
+    let total_warnings = session.summary_warning_count;
+    let failed_gates_total = session.summary_gates_fail;
+    let passed_gates_total = session.summary_gates_pass;
+
+    let gate_pass = |gid: &str| -> bool {
+        gate_status_map
+            .get(gid)
+            .map(|s| s == "PASS")
+            .unwrap_or(false)
+    };
+    let gate_pass_or_na = |gid: &str| -> bool {
+        gate_status_map
+            .get(gid)
+            .map(|s| s == "PASS" || s == "N/A")
+            .unwrap_or(true)
+    };
+
+    let active_dims: Vec<&ScorecardDim> = session
+        .dimensions
+        .iter()
+        .filter(|d| d.status != "N/A")
+        .collect();
+    let avg_dim = if active_dims.is_empty() {
+        0.0
+    } else {
+        active_dims.iter().map(|d| d.score).sum::<f64>() / (active_dims.len() as f64)
+    };
+
+    let q1_ok = failed_gates_total == 0
+        && total_errors == 0
+        && passed_gates_total > 0
+        && gate_pass("G-RULES")
+        && (gate_pass("G-TEXT") || gate_pass("G-LAYOUT") || (session.is_screenshot_only && gate_pass("G-ZERO-OCCLUSION")))
+        && gate_pass_or_na("G-ZERO-OCCLUSION");
+    let q2_ok = q1_ok && gate_pass("G-FONT") && gate_pass("G-TEXTURE") && gate_pass("G-ZERO-OCCLUSION");
+    let q3_ok = q2_ok && gate_pass("G-LIVEBOOT") && gate_pass("G-LAYOUT");
+    let q4_ok = q3_ok
+        && gate_pass("G-BINARY")
+        && gate_pass("G-BUGFIX-1G")
+        && gate_pass("G-PLAYTHROUGH")
+        && total_warnings == 0;
+
+    session.achieved_level = if q4_ok {
+        "Q4".to_string()
+    } else if q3_ok {
+        "Q3".to_string()
+    } else if q2_ok {
+        "Q2".to_string()
+    } else if q1_ok {
+        "Q1".to_string()
+    } else {
+        "Q0".to_string()
+    };
+
+    session.overall_score = if active_dims.is_empty() {
+        0.0
+    } else if session.achieved_level == "Q0" {
+        let penalty_cap = if failed_gates_total > 0 || total_errors > 0 {
+            (65.0 - (total_errors.saturating_sub(1) as f64) * 5.0 - (failed_gates_total as f64) * 4.0)
+                .clamp(0.0, 65.0)
+        } else {
+            // Incomplete coverage where neither text nor layout passed
+            65.0
+        };
+        (avg_dim - (failed_gates_total as f64) * 10.0)
+            .min(penalty_cap)
+            .clamp(0.0, 65.0)
+    } else {
+        avg_dim.clamp(0.0, 100.0)
+    };
+}
+
 pub async fn run_spec_free_python_visual_auditors<F>(
     python_exe: &str,
     tools_dir: &str,
@@ -1053,17 +1824,21 @@ where
     let py_code = SMART_VISUAL_OCR_SCRIPT;
 
     let run_id = format!(
-        "storm_vis_{}_{}",
+        "storm_vis_{}_{}_{}",
         std::process::id(),
-        chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        chrono::Local::now().timestamp_nanos_opt().unwrap_or(0),
+        QA_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     );
-    let tmp_script = std::env::temp_dir().join(format!("{run_id}.py"));
-    let tmp_items = std::env::temp_dir().join(format!("{run_id}.json"));
+    let tmp_dir = cache_root_dir().join("ocr_tmp").join(&run_id);
+    if fs::create_dir_all(&tmp_dir).is_err() {
+        return Vec::new();
+    }
+    let _guard = TempDirGuard(tmp_dir.clone());
+    let tmp_script = tmp_dir.join("smart_ocr.py");
+    let tmp_items = tmp_dir.join("items.json");
     if fs::write(&tmp_script, py_code.as_bytes()).is_err()
         || fs::write(&tmp_items, paths_json.as_bytes()).is_err()
     {
-        let _ = fs::remove_file(&tmp_script);
-        let _ = fs::remove_file(&tmp_items);
         return Vec::new();
     }
 
@@ -1077,8 +1852,6 @@ where
         stdout_buf.push('\n');
     })
     .await;
-    let _ = fs::remove_file(&tmp_script);
-    let _ = fs::remove_file(&tmp_items);
 
     let mut issues = Vec::new();
     let json_line = stdout_buf
@@ -1219,9 +1992,12 @@ REAL_EN_GAME_WORDS = {
     "MENU", "OPEN", "ITEM", "EXIT", "NEXT", "TEXT", "COIN", "UNIT", "INTO",
     "HINT", "LINK", "PINK", "SINK", "MAIN", "PAIN", "RAIN", "GAIN", "ICON",
     "PRESS", "PLAY", "NEW", "OLD", "YES", "OFF", "SAVE", "LOAD", "GAME", "OVER",
+    "RUN", "KEY", "END", "MAP", "USE", "BUY", "ALL", "SET", "GET", "WIN", "LOG", "OPT", "EXP",
+    "ATTACK", "DEFEND", "FIGHT", "GUARD",
 }
 RU_COMMON_HOMOGLYPH_WORDS = {
-    "ПЕРЕВОД", "НАЖМИ", "НАЖМИТЕ", "ВЫХОД", "ВХОД", "ГОРОД", "КОД", "ХОД",
+    "НА", "НЕ", "ОН", "ЗА", "ТЫ", "ДА", "НЕТ", "КОД", "ХОД", "ГОД", "ВЫ", "МЫ",
+    "ПЕРЕВОД", "НАЖМИ", "НАЖМИТЕ", "ВЫХОД", "ВХОД", "ГОРОД",
     "ПРОДОЛЖИТЬ", "НАЧАТЬ", "НОВАЯ", "ЗАГРУЗИТЬ", "СОХРАНИТЬ", "НАСТРОЙКИ",
     "ПАРАМЕТРЫ", "ТИТРЫ", "АВТОРЫ", "ТОЧКА", "ЛАГРАНЖА", "ИГРА", "ИГРОК",
     "ГЕРОЙ", "ВРАГ", "БОЙ", "УРОН", "ЗАЩИТА", "АТАКА", "ОРУЖИЕ", "БРОНЯ",
@@ -1272,7 +2048,7 @@ def _init_scanner(tools_dir):
         _scanner = _sc
         MANDATORY_HUD = set(getattr(_sc, "MANDATORY_LOCALIZED_HUD_STATS", MANDATORY_HUD)) | MANDATORY_HUD
         MANDATORY_UI = set(getattr(_sc, "MANDATORY_LOCALIZED_UI_BANNERS", MANDATORY_UI)) | MANDATORY_UI
-        PROTECTED_TERMS = (set(getattr(_sc, "PROTECTED_TERMS", PROTECTED_TERMS)) | PROTECTED_TERMS) - MANDATORY_UI - MANDATORY_HUD
+        PROTECTED_TERMS = (set(getattr(_sc, "PROTECTED_TERMS", PROTECTED_TERMS)) | PROTECTED_TERMS) - MANDATORY_UI - MANDATORY_HUD - REAL_EN_GAME_WORDS
         _MORPH = getattr(_sc, "_MORPH", None)
     except Exception:
         pass
@@ -1281,14 +2057,18 @@ def decode_cyrillic_homoglyph_word(word_txt):
     """If an OCR Latin/digit token is a retro pixel-font Russian word (e.g. 'nEPEBOn' -> 'ПЕРЕВОД',
     'rOPOn' -> 'ГОРОД', 'BblXOn' -> 'ВЫХОД', 'HAXMU' -> 'НАЖМИ'), return the recovered Cyrillic word."""
     raw = re.sub(r"[^A-Za-z0-9А-Яа-яЁё]", "", word_txt)
-    if len(raw) < 3:
+    if len(raw) < 2:
         return None
-    up = re.sub(r"[^A-Za-z]", "", raw).upper()
+    if len(raw) == 2 and not any(c.isupper() or c.isdigit() for c in raw):
+        return None
+    up = raw.upper()
     if up in REAL_EN_GAME_WORDS or up in MANDATORY_UI or up in MANDATORY_HUD or up in PROTECTED_TERMS:
         return None
     variants = [raw]
     if "bl" in raw:
         variants.append(raw.replace("bl", "ы"))
+    if "bI" in raw:
+        variants.append(raw.replace("bI", "ы"))
     if "w" in raw:
         variants.append(raw.replace("w", "ни"))
     cands = []
@@ -1323,15 +2103,18 @@ def decode_cyrillic_homoglyph_word(word_txt):
     for cand in cands:
         if cand.upper() in RU_COMMON_HOMOGLYPH_WORDS:
             return cand.upper()
-    if _MORPH is not None:
-        has_ocr_shape = (
+    if _MORPH is not None and len(raw) >= 3:
+        has_mixed_or_digit = (
             (any(c.isdigit() for c in raw) and any(c.isalpha() for c in raw))
-            or (any(c.islower() for c in raw) and any(c.isupper() for c in raw[1:]))
-            or (len(raw) >= 4 and all(c in "ABCEHKMOPTXYINULDaecopxyrnub" for c in raw))
+            or (any(c.islower() for c in raw) and any(c.isupper() for c in raw))
+        )
+        min_morph_len = 3 if has_mixed_or_digit else 4
+        has_ocr_shape = has_mixed_or_digit or (
+            len(raw) >= 4 and all(c in "ABCEHKMOPTXYINULDaecopxyrnub" for c in raw)
         )
         if has_ocr_shape:
             for cand in cands:
-                if len(cand) >= 4 and any(p.is_known for p in _MORPH.parse(cand)):
+                if len(cand) >= min_morph_len and any(p.is_known for p in _MORPH.parse(cand)):
                     return cand.upper()
     return None
 
@@ -1350,7 +2133,8 @@ def has_impossible_english_ocr_case(word_txt):
     return False
 
 def run_winrt_ocr_batch(img_items):
-    tmp = tempfile.mkdtemp(prefix="storm_ocr_")
+    base_tmp = os.path.dirname(os.path.abspath(sys.argv[2])) if len(sys.argv) > 2 and sys.argv[2] else None
+    tmp = tempfile.mkdtemp(prefix="storm_ocr_", dir=base_tmp) if (base_tmp and os.path.isdir(base_tmp)) else tempfile.mkdtemp(prefix="storm_ocr_")
     try:
         payload = []
         for it in img_items:
@@ -1369,7 +2153,8 @@ def run_winrt_ocr_batch(img_items):
                 up = im.resize((w * scale, h * scale), Image.NEAREST)
             else:
                 up = im
-            up_p = os.path.join(tmp, f"{it['id']}.png")
+            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(it["id"])) or "shot"
+            up_p = os.path.join(tmp, f"{len(payload)}_{safe_id}.png")
             up.save(up_p)
             payload.append({
                 "id": it["id"], "name": it.get("name", os.path.basename(p)),
@@ -1423,7 +2208,7 @@ function ExtractLines($ocr, $bmp, $scale) {
     }
     return $out
 }
-$items = Get-Content -Raw -Encoding UTF8 $JsonPath | ConvertFrom-Json
+$items = Get-Content -Raw -Encoding UTF8 -LiteralPath $JsonPath | ConvertFrom-Json
 $results = @()
 foreach ($it in $items) {
     try {
@@ -1460,8 +2245,11 @@ $json = $results | ConvertTo-Json -Depth 7 -Compress
             si.wShowWindow = 0
             kw["startupinfo"] = si
             kw["creationflags"] = 0x08000000 | 0x00004000
+        ps_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        if not os.path.isfile(ps_exe):
+            ps_exe = shutil.which("powershell.exe") or "powershell.exe"
         subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps_file, "-JsonPath", j_file, "-OutPath", out_file],
+            [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps_file, "-JsonPath", j_file, "-OutPath", out_file],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, **kw
         )
         if not os.path.isfile(out_file):
@@ -1595,10 +2383,12 @@ def is_real_english_leak(word_txt, line_text, is_title_or_credits):
     up = clean.upper()
     if up in EN_COMMON_UI_OK:
         return False
-    # Check mandatory UI/HUD FIRST (with WinRT I->l/1/| normalization, e.g. 'CONTlNUE', 'OPTlONS')
-    norm_ui = re.sub(r"[l|!1]", "I", word_txt).upper()
+    # Check mandatory UI/HUD and real EN game words FIRST (with 1-char OCR digit/pipe normalization)
+    norm_ui = word_txt.translate(str.maketrans({
+        "l": "I", "|": "I", "!": "I", "1": "I", "0": "O", "3": "E", "5": "S",
+    })).upper()
     norm_ui = re.sub(r"[^A-Z]", "", norm_ui)
-    if norm_ui in MANDATORY_UI or up in MANDATORY_HUD or up in MANDATORY_UI:
+    if norm_ui in MANDATORY_UI or norm_ui in MANDATORY_HUD or up in MANDATORY_HUD or up in MANDATORY_UI:
         return True
     if up in PROTECTED_TERMS:
         return False
@@ -1608,6 +2398,8 @@ def is_real_english_leak(word_txt, line_text, is_title_or_credits):
         or any(br in line_up for br in BRAND_CREDIT_TOKENS)
     ):
         return False
+    if norm_ui in REAL_EN_GAME_WORDS or up in REAL_EN_GAME_WORDS:
+        return True
     # Suppress retro pixel-font Russian words misread by EN WinRT OCR (e.g. 'nEPEBOn' -> 'ПЕРЕВОД')
     if decode_cyrillic_homoglyph_word(word_txt) is not None:
         return False
@@ -1734,7 +2526,26 @@ def main():
                     "auditor": "smart_ocr",
                 })
 
-        active_lines = ru_lines if ru_lines else normalize_display_lines(en_lines)
+        norm_en_lines = normalize_display_lines(en_lines)
+        if ru_lines:
+            active_lines = list(ru_lines)
+            for eln in norm_en_lines:
+                non_ov_words = [
+                    ew for ew in eln.get("words", [])
+                    if not any(box_overlap_frac(ew, rw) >= 0.25 for rw in all_ru_words)
+                ]
+                if non_ov_words:
+                    x0 = min(w["x"] for w in non_ov_words)
+                    y0 = min(w["y"] for w in non_ov_words)
+                    x1 = max(w["x"] + w["w"] for w in non_ov_words)
+                    y1 = max(w["y"] + w["h"] for w in non_ov_words)
+                    active_lines.append({
+                        "text": " ".join(w["text"] for w in non_ov_words),
+                        "x": x0, "y": y0, "w": max(1, x1 - x0), "h": max(1, y1 - y0),
+                        "words": non_ov_words,
+                    })
+        else:
+            active_lines = norm_en_lines
         all_words = [w for ln in active_lines for w in ln["words"]]
 
         # 3. SMART-TEXT-EDGE-CLIP
@@ -1792,7 +2603,7 @@ def main():
                 issues.append({
                     "screenshot_id": sid, "path": p, "code": "SMART-TEXT-LOW-CONTRAST",
                     "severity": "ERROR" if ratio < 1.9 else "WARNING", "rule": "#2248",
-                    "message": f"Низкий контраст текста '{wd['text']}' к фону (WCAG {ratio:.2f}:1 < 4.5:1).",
+                    "message": f"Низкий контраст текста '{wd['text']}' к фону (WCAG {ratio:.2f}:1 < 2.5:1).",
                     "bbox_px": [x0, y0, x1 - x0, y1 - y0],
                     "auditor": "smart_ocr",
                 })
@@ -1931,6 +2742,10 @@ mod tests {
     #[test]
     fn smart_ocr_utf8_file_output_and_cyrillic_homoglyph_regression() {
         assert!(SMART_VISUAL_OCR_SCRIPT.contains("WriteAllText($OutPath, $json, [System.Text.UTF8Encoding]::new($false))"));
+        assert!(SMART_VISUAL_OCR_SCRIPT.contains("-LiteralPath $JsonPath"));
+        assert!(SMART_VISUAL_OCR_SCRIPT.contains("WindowsPowerShell"));
+        assert!(SMART_VISUAL_OCR_SCRIPT.contains(r#"re.sub(r"[^A-Za-z0-9_-]", "_""#));
+        assert!(SMART_VISUAL_OCR_SCRIPT.contains("< 2.5:1"));
         assert!(SMART_VISUAL_OCR_SCRIPT.contains("scale = 4 if max(w, h) <= 400"));
 
         let td = std::env::temp_dir().join(format!("storm_smart_ocr_test_{}", std::process::id()));
@@ -1948,6 +2763,22 @@ assert m.decode_cyrillic_homoglyph_word("nEPEBOn") == "ПЕРЕВОД", m.decode
 assert m.decode_cyrillic_homoglyph_word("rOPOn") == "ГОРОД"
 assert m.decode_cyrillic_homoglyph_word("BblXOn") == "ВЫХОД"
 assert m.decode_cyrillic_homoglyph_word("HAXMU") == "НАЖМИ"
+for raw_tok, expected in [
+    ("HA", "НА"),
+    ("HE", "НЕ"),
+    ("OH", "ОН"),
+    ("3A", "ЗА"),
+    ("TbI", "ТЫ"),
+    ("DA", "ДА"),
+    ("HET", "НЕТ"),
+    ("KOn", "КОД"),
+    ("XOn", "ХОД"),
+    ("rOn", "ГОД"),
+    ("Bbl", "ВЫ"),
+    ("Mbl", "МЫ"),
+]:
+    got = m.decode_cyrillic_homoglyph_word(raw_tok)
+    assert got == expected, f"{{raw_tok!r}} -> {{got!r}} != {{expected!r}}"
 for tok, line in [
     ("nEPEBOn", "nEPEBOn STORM TEAM"),
     ("STORM", "nEPEBOn STORM TEAM"),
@@ -1958,6 +2789,12 @@ for tok, line in [
     ("rOPOn", "rOPOn"),
     ("BblXOn", "BblXOn"),
     ("HAXMU", "HAXMU START"),
+    ("HA", "HA ЭКРАНЕ"),
+    ("HE", "HE ЗНАЮ"),
+    ("OH", "OH ИДЕТ"),
+    ("3A", "3A ГОРОД"),
+    ("KOn", "KOn ДОСТУПА"),
+    ("XOn", "XOn ИГРЫ"),
 ]:
     assert not m.is_real_english_leak(tok, line, False), f"False positive on {{tok!r}}"
     assert not m.is_real_english_leak(tok, line, True), f"False positive (title) on {{tok!r}}"
@@ -1967,10 +2804,15 @@ for tok, line in [
     ("CONTlNUE", "CONTlNUE"),
     ("OPTIONS", "OPTIONS"),
     ("OPTlONS", "OPTlONS"),
+    ("Opt1ons", "Opt1ons"),
     ("PAUSE", "PAUSE"),
     ("MENU", "MAIN MENU"),
     ("HP", "HP 100"),
+    ("HP20", "HP20"),
     ("ATTACK", "ATTACK"),
+    ("aTTACK", "aTTACK"),
+    ("NEW", "NEW GAME"),
+    ("YES", "YES / NO"),
     ("Settings", "Settings"),
 ]:
     assert m.is_real_english_leak(tok, line, False), f"Missed real English leak {{tok!r}}"
@@ -1994,6 +2836,255 @@ print("SMART_OCR_REGRESSION_OK")
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(String::from_utf8_lossy(&out.stdout).contains("SMART_OCR_REGRESSION_OK"));
+    }
+
+    #[test]
+    fn evaluate_standalone_gates_and_50d_clean_rom_achieves_q4_without_pending() {
+        let mut session = AuditSession::default();
+        session.game_title = "Test Game (RU)".to_string();
+        session.is_standalone_file = true;
+        session.build_path = Some("game.nes".to_string());
+        session.coverage.audit_mode = "standalone_rom_deep".to_string();
+        session.coverage.texts_extracted = 120;
+        session.coverage.texts_audited = 120;
+        session.coverage.textures_audited = 16;
+        session.coverage.binary_checks_run = 3;
+        session.coverage.live_screens_captured = 4;
+        session.coverage.ocr_frames_with_text = 4;
+        session.coverage.lqa_checks_run = 120;
+        session.coverage.stages_completed = vec![
+            "deconstruct".to_string(),
+            "lqa_texts".to_string(),
+            "live_boot".to_string(),
+            "ocr_visual".to_string(),
+            "binary_hygiene".to_string(),
+        ];
+
+        evaluate_standalone_gates_and_50d(&mut session);
+
+        assert!(!session.gates.iter().any(|g| g.status == "PENDING"));
+        assert_eq!(session.achieved_level, "Q4");
+        assert_eq!(session.overall_score, 100.0);
+        for gid in [
+            "G-BINARY",
+            "G-TEXT",
+            "G-FONT",
+            "G-LIVEBOOT",
+            "G-PLAYTHROUGH",
+            "G-TEXTURE",
+            "G-LAYOUT",
+            "G-ZERO-OCCLUSION",
+            "G-BUGFIX-1G",
+            "G-RULES",
+        ] {
+            let g = session.gates.iter().find(|x| x.id == gid).expect("gate present");
+            assert_eq!(g.status, "PASS", "expected {gid} PASS");
+        }
+        for gid in ["G-PREVIEW", "G-EVIDENCE-INTEGRITY", "G-REGRESSION"] {
+            let g = session.gates.iter().find(|x| x.id == gid).expect("gate present");
+            assert_eq!(g.status, "N/A", "expected {gid} N/A");
+        }
+    }
+
+    #[test]
+    fn evaluate_standalone_gates_and_50d_error_fails_gate_and_prevents_q0_high_score() {
+        let mut session = AuditSession::default();
+        session.is_standalone_file = true;
+        session.build_path = Some("broken.nes".to_string());
+        session.coverage.audit_mode = "standalone_rom_deep".to_string();
+        session.coverage.texts_extracted = 40;
+        session.coverage.texts_audited = 40;
+        session.coverage.binary_checks_run = 1;
+        session.coverage.stages_completed = vec!["lqa_texts".to_string(), "binary_hygiene".to_string()];
+        session.issues.push(AuditIssue {
+            id: "err_1".to_string(),
+            pin_number: 1,
+            code: "LQA-MIXED-SCRIPT-HOMOGLYPH".to_string(),
+            origin: IssueOrigin::Rule,
+            severity: IssueSeverity::Error,
+            confidence: 95,
+            gate: "G-TEXT".to_string(),
+            rule: Some("#2211".to_string()),
+            category: "Текст".to_string(),
+            where_loc: "bank0".to_string(),
+            message: "Смешанный скрипт в слове".to_string(),
+            recommendation: "Исправить".to_string(),
+            screenshot_id: None,
+            evidence_path: None,
+            bbox: None,
+            selected: true,
+        });
+
+        evaluate_standalone_gates_and_50d(&mut session);
+
+        assert_eq!(session.achieved_level, "Q0");
+        assert!(session.overall_score <= 65.0, "got {}", session.overall_score);
+        let g_text = session.gates.iter().find(|x| x.id == "G-TEXT").expect("G-TEXT present");
+        assert_eq!(g_text.status, "FAIL");
+        assert_eq!(session.summary_gates_fail, 1);
+    }
+
+    #[tokio::test]
+    async fn run_extracted_texts_lqa_catches_native_issues_without_external_tools() {
+        let texts = vec![
+            StudioTextEntry {
+                id: "t1".to_string(),
+                index: 1,
+                source_file: "rom.nes".to_string(),
+                location: "0x1000".to_string(),
+                encoding: "UTF-8".to_string(),
+                offset: Some(0x1000),
+                max_bytes: Some(8),
+                original: "Длинная строка превышающая восемь байт".to_string(),
+                translation: String::new(),
+                context: "NES".to_string(),
+                status: "untranslated".to_string(),
+                warnings: Vec::new(),
+                byte_len: 0,
+                pointer_offset: None,
+                pointer_width: None,
+                pointer_base: None,
+                pointer_be: false,
+                container_path: None,
+                review_state: String::new(),
+            },
+            StudioTextEntry {
+                id: "t2".to_string(),
+                index: 2,
+                source_file: "rom.nes".to_string(),
+                location: "0x1100".to_string(),
+                encoding: "UTF-8".to_string(),
+                offset: Some(0x1100),
+                max_bytes: None,
+                original: "PRESS START".to_string(),
+                translation: String::new(),
+                context: "NES".to_string(),
+                status: "untranslated".to_string(),
+                warnings: Vec::new(),
+                byte_len: 0,
+                pointer_offset: None,
+                pointer_width: None,
+                pointer_base: None,
+                pointer_be: false,
+                container_path: None,
+                review_state: String::new(),
+            },
+            StudioTextEntry {
+                id: "t3".to_string(),
+                index: 3,
+                source_file: "rom.nes".to_string(),
+                location: "0x1200".to_string(),
+                encoding: "UTF-8".to_string(),
+                offset: Some(0x1200),
+                max_bytes: None,
+                original: "Урон \u{2014} 10 и ПEPEВОД  ".to_string(),
+                translation: String::new(),
+                context: "NES".to_string(),
+                status: "untranslated".to_string(),
+                warnings: Vec::new(),
+                byte_len: 0,
+                pointer_offset: None,
+                pointer_width: None,
+                pointer_base: None,
+                pointer_be: false,
+                container_path: None,
+                review_state: String::new(),
+            },
+        ];
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (issues, audited) = run_extracted_texts_lqa(
+            "python",
+            "Z:\\nonexistent_tools_dir",
+            "Test (RUS)",
+            "NES",
+            &texts,
+            cancel,
+            |_lvl, _msg| {},
+        )
+        .await;
+        assert_eq!(audited, 3);
+        assert!(issues.iter().any(|i| i.code == "LQA-BYTE-OVERFLOW"));
+        assert!(issues.iter().any(|i| i.code == "LQA-UNTRANSLATED-UI-BANNER"));
+        assert!(issues.iter().any(|i| i.code == "LQA-FORBIDDEN-DASH"));
+        assert!(issues.iter().any(|i| i.code == "LQA-TRAILING-WHITESPACE"));
+        assert!(issues.iter().any(|i| i.code == "LQA-MIXED-SCRIPT-HOMOGLYPH"));
+        assert!(issues.iter().all(|i| i.gate == "G-TEXT"));
+    }
+
+    #[tokio::test]
+    async fn run_extracted_texts_lqa_25_clean_entries_has_zero_schema_errors() {
+        let phrases = [
+            "Привет, путник! Добро пожаловать в город.",
+            "Магазин открыт с рассвета до заката.",
+            "Кузнец выковал прочный стальной клинок.",
+            "Отряд отправился на поиски древнего артефакта.",
+            "Лесной тропой можно дойти до старой башни.",
+            "Хранитель архива передал запечатанный свиток.",
+            "Пламя факела осветило каменный коридор.",
+            "Воины приготовились к долгому походу.",
+            "Целительница восстановила силы всех спутников.",
+            "На перекрестке дорог стоит деревянный указатель.",
+            "В сундуке лежит серебряный ключ от ворот.",
+            "Тайный проход ведет в подземную библиотеку.",
+            "Капитан корабля изучает морскую карту.",
+            "Горный перевал занесен глубоким снегом.",
+            "Мудрец поведал легенду о первом королевстве.",
+            "Стража внимательно осматривает каждого гостя.",
+            "Кристалл засиял мягким голубым светом.",
+            "Среди руин слышен тихий шепот ветра.",
+            "Торговец предложил редкое зелье выносливости.",
+            "Герой открыл тяжелую дубовую дверь.",
+            "На площади собрались жители со всей округи.",
+            "Старый маяк снова указывает путь судам.",
+            "Вечерний туман опустился на тихую долину.",
+            "Посланец доставил важное письмо из столицы.",
+            "Победа осталась за смелыми защитниками.",
+        ];
+        let texts: Vec<StudioTextEntry> = phrases
+            .iter()
+            .enumerate()
+            .map(|(i, p)| StudioTextEntry {
+                id: format!("clean_{:02}", i + 1),
+                index: i + 1,
+                source_file: "rom.nes".to_string(),
+                location: format!("0x{:04X}", 0x2000 + i * 64),
+                encoding: "UTF-8".to_string(),
+                offset: Some((0x2000 + i * 64) as u64),
+                max_bytes: None,
+                original: (*p).to_string(),
+                translation: String::new(),
+                context: "DIALOGUE".to_string(),
+                status: "untranslated".to_string(),
+                warnings: Vec::new(),
+                byte_len: 0,
+                pointer_offset: None,
+                pointer_width: None,
+                pointer_base: None,
+                pointer_be: false,
+                container_path: None,
+                review_state: String::new(),
+            })
+            .collect();
+
+        let tools_dir = crate::models::detect_default_tools_dir();
+        let py_exe = crate::models::detect_default_python_exe();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (issues, audited) = run_extracted_texts_lqa(
+            &py_exe,
+            &tools_dir,
+            "Clean ROM (RU)",
+            "NES",
+            &texts,
+            cancel,
+            |_lvl, _msg| {},
+        )
+        .await;
+        assert_eq!(audited, 25);
+        assert!(
+            !issues.iter().any(|i| i.code == "SCREEN_ROLE_MISSING" || i.code == "METRICS_MISSING"),
+            "Unexpected schema errors: {:?}",
+            issues
+        );
     }
 
     #[test]

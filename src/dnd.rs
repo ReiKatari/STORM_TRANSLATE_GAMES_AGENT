@@ -25,7 +25,9 @@ use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows_sys::Win32::System::Ole::RevokeDragDrop;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcessToken,
+};
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, RemoveWindowSubclass,
     SetWindowSubclass, HDROP,
@@ -50,6 +52,9 @@ pub const UIPI_DRAG_DROP_MESSAGES: [u32; 3] = [
 ];
 
 static SUBCLASSED_HWNDS: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+static DND_PROXY: OnceLock<EventLoopProxy<UserEvent>> = OnceLock::new();
+static IS_ELEVATED_CACHE: OnceLock<bool> = OnceLock::new();
+static PROCESS_WIDE_DND_FILTER: OnceLock<()> = OnceLock::new();
 
 fn subclassed_set() -> &'static Mutex<HashSet<isize>> {
     SUBCLASSED_HWNDS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -57,7 +62,7 @@ fn subclassed_set() -> &'static Mutex<HashSet<isize>> {
 
 /// Returns `true` when the current process token is elevated (Administrator / High Integrity).
 pub fn is_process_elevated() -> bool {
-    unsafe {
+    *IS_ELEVATED_CACHE.get_or_init(|| unsafe {
         let mut token: HANDLE = ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
             return false;
@@ -73,7 +78,7 @@ pub fn is_process_elevated() -> bool {
         );
         let _ = CloseHandle(token);
         ok != 0 && elev.TokenIsElevated != 0
-    }
+    })
 }
 
 /// Decide whether OLE `IDropTarget` must be revoked so Explorer falls back to `WM_DROPFILES`.
@@ -81,14 +86,44 @@ pub fn should_revoke_ole_drop_target(elevated: bool) -> bool {
     elevated
 }
 
-/// Normalize, strip `\\?\` extended prefixes, drop empties, and deduplicate dropped paths.
+/// Returns `true` only for safe local drive paths (`C:\...`, `F:\...`, `\\?\C:\...`).
+/// Rejects remote UNC paths (`\\server\share`, `//server/share`, `\\?\UNC\...`) and
+/// Win32 device / NT namespace paths (`\\.\...`, `\\?\GLOBALROOT...`, `\\?\Volume...`).
+pub fn is_safe_local_drop_path(path_str: &str) -> bool {
+    let trimmed = path_str.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return false;
+    }
+    let norm = trimmed.replace('/', "\\");
+    if let Some(rest) = norm.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        return bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\';
+    }
+    if norm.starts_with(r"\\") || norm.starts_with('\\') {
+        return false;
+    }
+    let bytes = norm.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+}
+
+/// Normalize, filter unsafe UNC/device paths, strip `\\?\` extended prefixes, and deduplicate.
 pub fn normalize_dropped_paths(raw: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(raw.len());
     for p in raw {
+        let raw_str = p.to_string_lossy();
+        if !is_safe_local_drop_path(&raw_str) {
+            continue;
+        }
         let cleaned = clean_windows_path(&p);
         let trimmed = cleaned.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || !is_safe_local_drop_path(trimmed) {
             continue;
         }
         let key = trimmed.to_lowercase();
@@ -99,11 +134,16 @@ pub fn normalize_dropped_paths(raw: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-/// Allow all 3 UIPI messages required for cross-integrity `WM_DROPFILES` delivery on `hwnd`.
+/// Allow UIPI messages required for cross-integrity `WM_DROPFILES` delivery on `hwnd`.
+/// Process-wide filter is applied once for `WM_DROPFILES` and `WM_COPYGLOBALDATA` only;
+/// `WM_COPYDATA` is strictly scoped per-HWND via `ChangeWindowMessageFilterEx`.
 pub unsafe fn allow_uipi_drag_drop_messages(hwnd: HWND) {
-    for &msg in &UIPI_DRAG_DROP_MESSAGES {
-        let _ = ChangeWindowMessageFilter(msg, MSGFLT_ALLOW);
-        if !hwnd.is_null() {
+    PROCESS_WIDE_DND_FILTER.get_or_init(|| {
+        let _ = ChangeWindowMessageFilter(WM_DROPFILES_MSG, MSGFLT_ALLOW);
+        let _ = ChangeWindowMessageFilter(WM_COPYGLOBALDATA_MSG, MSGFLT_ALLOW);
+    });
+    if !hwnd.is_null() {
+        for &msg in &UIPI_DRAG_DROP_MESSAGES {
             let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, ptr::null_mut());
         }
     }
@@ -119,8 +159,9 @@ pub unsafe fn extract_hdrop_paths(hdrop: HDROP) -> Vec<PathBuf> {
     if count == 0 || count == 0xFFFF_FFFF {
         return Vec::new();
     }
-    let mut paths = Vec::with_capacity(count.min(4096) as usize);
-    for idx in 0..count {
+    let capped = count.min(4096);
+    let mut paths = Vec::with_capacity(capped as usize);
+    for idx in 0..capped {
         let len = DragQueryFileW(hdrop, idx, ptr::null_mut(), 0) as usize;
         if len == 0 {
             continue;
@@ -141,16 +182,17 @@ unsafe extern "system" fn dnd_subclass_proc(
     wparam: WPARAM,
     lparam: LPARAM,
     uid_subclass: usize,
-    dw_ref_data: usize,
+    _dw_ref_data: usize,
 ) -> LRESULT {
     if msg == WM_DROPFILES_MSG {
         let hdrop = wparam as HDROP;
         let paths = extract_hdrop_paths(hdrop);
         DragFinish(hdrop);
-        if !paths.is_empty() && dw_ref_data != 0 {
-            let proxy = &*(dw_ref_data as *const EventLoopProxy<UserEvent>);
-            let _ = proxy.send_event(UserEvent::DragOverlay(false));
-            let _ = proxy.send_event(UserEvent::DroppedPaths(paths));
+        if !paths.is_empty() {
+            if let Some(proxy) = DND_PROXY.get() {
+                let _ = proxy.send_event(UserEvent::DragOverlay(false));
+                let _ = proxy.send_event(UserEvent::DroppedPaths(paths));
+            }
         }
         return 0;
     }
@@ -159,14 +201,11 @@ unsafe extern "system" fn dnd_subclass_proc(
             set.remove(&(hwnd as isize));
         }
         let _ = RemoveWindowSubclass(hwnd, Some(dnd_subclass_proc), uid_subclass);
-        if dw_ref_data != 0 {
-            let _ = Box::from_raw(dw_ref_data as *mut EventLoopProxy<UserEvent>);
-        }
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
-unsafe fn install_wm_dropfiles_subclass(hwnd: HWND, proxy: &EventLoopProxy<UserEvent>) {
+unsafe fn install_wm_dropfiles_subclass(hwnd: HWND) {
     if hwnd.is_null() {
         return;
     }
@@ -179,9 +218,7 @@ unsafe fn install_wm_dropfiles_subclass(hwnd: HWND, proxy: &EventLoopProxy<UserE
             return;
         }
     }
-    let boxed = Box::into_raw(Box::new(proxy.clone())) as usize;
-    if SetWindowSubclass(hwnd, Some(dnd_subclass_proc), DND_SUBCLASS_ID, boxed) == 0 {
-        let _ = Box::from_raw(boxed as *mut EventLoopProxy<UserEvent>);
+    if SetWindowSubclass(hwnd, Some(dnd_subclass_proc), DND_SUBCLASS_ID, 0) == 0 {
         if let Ok(mut set) = subclassed_set().lock() {
             set.remove(&key);
         }
@@ -202,10 +239,12 @@ pub fn sync_universal_drag_drop(main_hwnd: HWND, proxy: &EventLoopProxy<UserEven
     if main_hwnd.is_null() {
         return;
     }
+    let _ = DND_PROXY.set(proxy.clone());
     let elevated = is_process_elevated();
     let revoke_ole = should_revoke_ole_drop_target(elevated);
     unsafe {
         let current_pid = GetCurrentProcessId();
+        let current_tid = GetCurrentThreadId();
         let mut hwnds: Vec<HWND> = vec![main_hwnd];
         let _ = EnumChildWindows(
             main_hwnd,
@@ -215,7 +254,7 @@ pub fn sync_universal_drag_drop(main_hwnd: HWND, proxy: &EventLoopProxy<UserEven
 
         for h in hwnds {
             let mut owner_pid: u32 = 0;
-            let _ = GetWindowThreadProcessId(h, &mut owner_pid);
+            let owner_tid = GetWindowThreadProcessId(h, &mut owner_pid);
 
             if revoke_ole {
                 // When elevated (TokenElevation == 1), Windows UIPI blocks OLE IDropTarget.
@@ -224,10 +263,10 @@ pub fn sync_universal_drag_drop(main_hwnd: HWND, proxy: &EventLoopProxy<UserEven
                 let _ = RevokeDragDrop(h);
             }
 
-            if owner_pid == current_pid {
+            if owner_pid == current_pid && owner_tid == current_tid {
                 allow_uipi_drag_drop_messages(h);
                 DragAcceptFiles(h, 1);
-                install_wm_dropfiles_subclass(h, proxy);
+                install_wm_dropfiles_subclass(h);
             }
         }
     }
@@ -288,10 +327,40 @@ mod tests {
     }
 
     #[test]
+    fn test_is_safe_local_drop_path_blocks_unc_and_device_paths() {
+        assert!(is_safe_local_drop_path(r"C:\Games\Test\rom.nes"));
+        assert!(is_safe_local_drop_path(r"F:\TRANSLATE GAMES\Игра 1"));
+        assert!(is_safe_local_drop_path("C:/Games/Test/rom.nes"));
+        assert!(is_safe_local_drop_path(r"\\?\C:\Very\Long\Path\rom.nes"));
+        assert!(is_safe_local_drop_path(r"\\?\F:\"));
+
+        assert!(!is_safe_local_drop_path(""));
+        assert!(!is_safe_local_drop_path("   "));
+        assert!(!is_safe_local_drop_path(r"\\server\share\file.iso"));
+        assert!(!is_safe_local_drop_path("//server/share/file.iso"));
+        assert!(!is_safe_local_drop_path(r"\\?\UNC\server\share\file.iso"));
+        assert!(!is_safe_local_drop_path(r"\\?\unc\server\share\file.iso"));
+        assert!(!is_safe_local_drop_path(r"\\.\PhysicalDrive0"));
+        assert!(!is_safe_local_drop_path(r"\\.\C:"));
+        assert!(!is_safe_local_drop_path("//./pipe/storm"));
+        assert!(!is_safe_local_drop_path(r"\\?\GLOBALROOT\Device\Harddisk0"));
+        assert!(!is_safe_local_drop_path(
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\rom.nes"
+        ));
+        assert!(!is_safe_local_drop_path(r"\??\C:\Windows\System32"));
+        assert!(!is_safe_local_drop_path("C:"));
+        assert!(!is_safe_local_drop_path("C:\\bad\0path"));
+    }
+
+    #[test]
     fn test_normalize_dropped_paths_strips_unc_and_dedups() {
         let raw = vec![
             PathBuf::from(r"\\?\F:\TRANSLATE GAMES\Игра 1\rom.nes"),
             PathBuf::from(r"F:\TRANSLATE GAMES\игра 1\ROM.NES"),
+            PathBuf::from(r"\\attacker\share\evil.iso"),
+            PathBuf::from(r"\\?\UNC\attacker\share\evil2.iso"),
+            PathBuf::from(r"\\.\PhysicalDrive0"),
+            PathBuf::from(r"\\?\GLOBALROOT\Device\Harddisk0"),
             PathBuf::from("   "),
             PathBuf::from(r"F:\TRANSLATE GAMES\Game 2"),
         ];
@@ -302,18 +371,20 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_hdrop_paths_reads_unicode_and_multiple_files() {
+    fn test_extract_hdrop_paths_reads_unicode_and_filters_unsafe() {
         unsafe {
             let input = [
                 r"F:\TRANSLATE GAMES\Shadow Man (N64)\Shadow Man.z64",
+                r"\\evil\share\payload.iso",
                 r"F:\TRANSLATE GAMES\Кириллица Папка\Хроники Игры.iso",
+                r"\\.\PhysicalDrive0",
             ];
             let hdrop = build_test_hdrop(&input);
             let extracted = extract_hdrop_paths(hdrop);
             DragFinish(hdrop);
             assert_eq!(extracted.len(), 2);
             assert_eq!(extracted[0], PathBuf::from(input[0]));
-            assert_eq!(extracted[1], PathBuf::from(input[1]));
+            assert_eq!(extracted[1], PathBuf::from(input[2]));
         }
     }
 }
